@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="38" viewBox="0 0 220 38" role="img">
+  <title>Download latest release</title><defs><linearGradient id="sun"><stop stop-color="#ffe19a"/><stop offset="1" stop-color="#ff9884"/></linearGradient></defs>
+  <rect x=".5" y=".5" width="219" height="37" rx="19.0" fill="url(#sun)" stroke="#c76a80" stroke-opacity=".5"/>
+  <path transform="translate(14 10)" d="M9 2v10m-5-5 5 5 5-5M2 12v4h14v-4" fill="none" stroke="#2b143a" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><text x="121.0" y="24" text-anchor="middle" fill="#2b143a" font-family="Arial, sans-serif" font-size="14" font-weight="bold">Download latest release</text>
+</svg>

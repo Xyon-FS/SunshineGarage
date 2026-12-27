@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a problem with SunshineGarage.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: "Please search existing issues first. Never share credentials, saves, game files, crash dumps or full logs."
+  - type: textarea
+    id: environment
+    attributes:
+      label: Test environment
+      description: Include SunshineGarage version, GTA VI build, PS5 firmware and other active payloads. Write unknown for anything you cannot check.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include any pause, character change or return from the dashboard. For duplicate vehicles, list their states.
+      placeholder: |
+        1. Open Sunshine Garage.
+        2. Select ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the exact error message and how often the problem occurs.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshots or short log excerpts
+      description: Remove account names, IP addresses, local paths and vehicle identifiers before sharing.

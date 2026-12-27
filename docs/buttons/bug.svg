@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="138" height="38" viewBox="0 0 138 38" role="img">
+  <title>Report a bug</title>
+  <rect x=".5" y=".5" width="137" height="37" rx="19.0" fill="#392045" stroke="#c76a80" stroke-opacity=".5"/>
+  <path transform="translate(14 10)" d="M5 6h8v6a4 4 0 0 1-8 0ZM7 6V4a2 2 0 0 1 4 0v2M2 8h3m8 0h3M2 12h3m8 0h3" fill="none" stroke="#ffcfbc" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><text x="80.0" y="24" text-anchor="middle" fill="#ffcfbc" font-family="Arial, sans-serif" font-size="14" font-weight="bold">Report a bug</text>
+</svg>

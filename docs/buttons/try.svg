@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="188" height="38" viewBox="0 0 188 38" role="img">
+  <title>Try interactive demo</title>
+  <rect x=".5" y=".5" width="187" height="37" rx="19" fill="#392045" stroke="#c76a80" stroke-opacity=".5"/>
+  <g fill="none" stroke="#ffdea2" stroke-width="1.7" stroke-linecap="round">
+    <rect x="16" y="9" width="12" height="20" rx="3"/>
+    <path d="M21 25.5h2"/>
+  </g>
+  <text x="105" y="24" text-anchor="middle" fill="#ffdea2" font-family="Arial, sans-serif" font-size="14" font-weight="bold">Try interactive demo</text>
+</svg>
