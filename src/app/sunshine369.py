@@ -63,8 +63,23 @@ def record_surface():
     rgba=np.stack([*rgb,np.where(edge<=0,alpha,0)],axis=-1)
     return Image.fromarray(np.rint(rgba).astype('uint8')).resize((128,128),Image.Resampling.BOX)
 
+def glass_picker():
+    """Mirror the existing vertical gradient, with one C2 rim per half."""
+    from PIL import Image, ImageDraw
+    # Studio C uses 9.4cqw, radius 2.7cqw and a 1px rim at 451px.
+    k=8
+    with Image.open(Path(__file__).with_name('Picker.png')) as src:
+        base=src.convert('RGBA').resize((160*k,52*k),Image.Resampling.BICUBIC)
+    bounds=tuple(round(v*k) for v in (16.96,10.96,47.04,41.04))
+    for color,stroke in (('#fff0d919',0),('#ffe6cb50',6)):
+        layer=Image.new('RGBA',base.size)
+        ImageDraw.Draw(layer).rounded_rectangle(bounds,round(8.64*k),
+            fill=None if stroke else color,outline=color if stroke else None,width=stroke)
+        base=Image.alpha_composite(base,layer)
+    return base.resize((128,128),Image.Resampling.LANCZOS)
+
 def paint(app,ns):
-    tex={k:app.picture(str(Path(__file__).with_name(k+'.png').resolve()),128) for k in keys}
+    tex={k:app.picture(glass_picker() if k=='Picker' else str(Path(__file__).with_name(k+'.png').resolve()),128) for k in keys}
     ns['waiting_texture']=tex['Plum']
     tex['Sun']=app.picture(str(Path(__file__).with_name('Sun.png')),256,tex='audio_mix_joh_01')
     from PIL import Image
@@ -122,13 +137,21 @@ def paint(app,ns):
         children.extend(badges('OnRoad','Active',(1,),238,'COLOR_GREEN'))
         children.extend(badges('Depot','Impounded',(2,),211,'COLOR_RED_BRIGHT'))
         parts=kid(actions[0],'Children')[3]
-        parts[:]=[plum('Selector',ui.FILL()),img('Picker',tex['Picker'],box(0,0,320,52)),
+        parts[:]=[plum('Selector',ui.FILL()),img('Picker',tex['Picker'],box(0,0,160,52)),
+                  ui.image('IMG_PickerRight',tex['Picker'],box(160,0,160,52),fill=True,flip=True),
                   label('Name',' ',55,1,210,49,24,rows[0]),
                   label('NameWeight',' ',55.6,1,210,49,24,rows[0])]
-        for x,arrow in ((13,'‹'),(269,'›')):
-            parts.extend([ui.rect('RECT_Ring'+str(x),'COLOR_ORANGE',pt(19),box(x,7,38,38)),
-                          ui.rect('RECT_Inside'+str(x),app.background,pt(18),box(x+1,8,36,36)),
-                          label('Arrow'+str(x),arrow,x,5,38,40,28)])
+        # Reserved review slot, display copy only. Neither value is a quote.
+        for cx,sign,code,glyph in ((32,-1,151,'\u2039'),(288,1,152,'\u203a')):
+            tag=str(code)
+            parts.extend([
+                label('Arrow'+tag,glyph,cx-15,9,30,32,21,
+                      binding=ui.bind_if('Visible',ui.INT(2),code,'NOT_EQUAL')),
+                ui.rect('RECT_Press'+tag,app.background,pt(7.86),
+                        box(cx-13.68,12.32,27.36,27.36),alpha=40,
+                        binding=ui.bind_if('Visible',ui.INT(2),code)),
+                label('Press'+tag,glyph,cx-15+sign*1.6,9,30,32,17.22,color='COLOR_ORANGE',
+                      binding=ui.bind_if('Visible',ui.INT(2),code))])
         for k,idx in enumerate((4,0,5)):
             x=13+100*k
             parts.extend([label('Neighbour'+str(k),' ',x,52,94,26,12,rows[idx],

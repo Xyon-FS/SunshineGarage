@@ -11,7 +11,7 @@ static int camera_card(void){
 }
 static void leave_album(void){
     camera_row313=0;
-    if(album_mode){
+    if(album_mode && !camera_completed()){
         album_mode=0;
         camera_reset(0);
     }
@@ -25,10 +25,12 @@ static int album_tick(void){
             camera_ack();
             camera_row313=0;
             album_mode=0;
-            reset_cache();
+            // Only a copy attempt may have changed the local archive.
+            if(camera_import_started())reset_cache();
             if(visible && supported(job.pid)){
                 render();
-                if(!splash_deadline && !restoring && !restore_confirm)offer_quote();
+                if(phone_shown()!=1)publish_cover();
+                else if(!splash_deadline && !restoring && !restore_confirm)offer_quote();
                 phone_text(TXT_R2,camera_result());
             }
         }
@@ -83,6 +85,17 @@ static int album_event(int ev){
     }
     if(camera_active()){
         camera_event(ev);
+        if(camera_returning()){
+            // Prepare the next view only after the camera has left the screen.
+            // Count the minimum from the actual return, never from HIDDEN.
+            if(ev==PHONE_EV_HIDDEN){
+                end_splash();
+                publish_cover();
+            }else if(ev==PHONE_EV_SHOWN){
+                start_splash();
+                phone_log("Sunshine camera return cover page=%d",page);
+            }
+        }
         return 1;
     }
     if(ev==EV_CAMERA)return 1;
@@ -100,8 +113,11 @@ static int album_event(int ev){
            camera_launch(job.pid,selected.id,selected.item,personal_visible?visible_digest:NULL)){
             phone_log("MG394 camera armed page=%d hold=%d edge_ms=%d",page,mg_paused(),mg_paused()?(int)(((phone_now)()-hold_start334)*1000):0);
             invalidate();
-            hide_photo();
-            phone_int(INT_PERSONAL,PENDING);
+            // Keep the outgoing photo intact until the camera takes over.
+            // Stop any delayed reveal without evicting the per-vehicle cache.
+            preview_wait=0;
+            catalog_caption318=NULL;
+            catalog_at318=0;
         }
         return 1;
     }

@@ -1,15 +1,15 @@
 <h1 align="center"><img src="docs/sunshine.svg" alt="SunshineGarage" width="100%"></h1>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="docs/buttons/version.svg" alt="v1.0.0 changelog"></a>
+  <a href="CHANGELOG.md"><img src="docs/buttons/version.svg" alt="v1.1.0-rc.1 changelog"></a>
   <a href="#getting-started"><img src="docs/buttons/platform.svg" alt="PS5 requirements"></a>
   <a href="LICENSE"><img src="docs/buttons/license.svg" alt="GPL v3"></a>
 </p>
 
-**SunshineGarage puts your garage on the in-game phone.** Browse your vehicles, compare their specs and request a pickup. We built it to make choosing a car feel like part of the game.
+**SunshineGarage puts your garage on the in-game phone.** Browse your vehicles, compare their specs and request a pickup. I built it to make choosing a car feel like part of the game.
 
 <p align="center">
-  <a href="https://github.com/Xyon-FS/SunshineGarage/releases/latest"><img src="docs/buttons/download.svg" alt="Download latest release"></a>
+  <a href="https://github.com/Xyon-FS/SunshineGarage/releases/latest"><img src="docs/buttons/download.svg" alt="Download latest stable release"></a>
   <a href="https://xyon-fs.github.io/SunshineGarage/SunshineGarage.mp4"><img src="docs/buttons/watch.svg" alt="Watch demo"></a>
   <a href="https://xyon-fs.github.io/SunshineGarage/"><img src="docs/buttons/try.svg" alt="Try interactive demo"></a>
   <a href="https://github.com/Xyon-FS/SunshineGarage/issues/new?template=bug_report.yml"><img src="docs/buttons/bug.svg" alt="Report a bug"></a>
@@ -54,7 +54,9 @@ Use the arrows to switch cars and select **Specs** or **My Stats**. On a keyboar
 
 Tested on **GTA VI for PS5, PPSA38500, build `01.002.001`**. Back up your save before trying the mod.
 
-1. Download **SunshineGarage.elf** and **SHA256SUMS.txt** from the [v1.0.0 release](https://github.com/Xyon-FS/SunshineGarage/releases/tag/v1.0.0). Compare the ELF's SHA-256 checksum with the one in the text file.
+The download button above opens the [latest stable release](https://github.com/Xyon-FS/SunshineGarage/releases/latest). To test **v1.1.0-rc.1**, look for that exact pre-release on the [Releases page](https://github.com/Xyon-FS/SunshineGarage/releases). See the [changelog](CHANGELOG.md) for what changed.
+
+1. Download **SunshineGarage.elf** and **SHA256SUMS.txt** from the same release. Compare the ELF's SHA-256 checksum with the one in the text file.
 2. Load the ELF using your compatible PS5 payload environment. Keep the ELF loader running on local port `9021` so SunshineGarage can start the app. The FruitBasket runtime is included. Run only one phone runtime at a time.
 3. Once the mod is ready, open the in-game phone and select the **Sunshine Garage** sunset icon.
 
@@ -75,7 +77,9 @@ Save both files in the same folder and open a terminal there. On Windows, run `G
 
 Keep the **ELF loader** running on port `9021`. If you see **Port busy or service already running**, check for a second phone runtime or another service using UDP `9120`. Keep your photo folders intact.
 
-Other mods that change the in-game phone, Scooter Bros, camera or gallery may interfere with SunshineGarage. These combinations have not been tested together. If you see missing icons, incorrect photos or unexpected navigation, try a fresh GTA session with those mods disabled.
+I tested SunshineGarage alongside **Leonida Enhanced Edition** on PS5 with GTA VI `01.002.001` and noticed no conflicts during that session. I haven't tested the two together since adding photo preloading on `dev`.
+
+Other mods that change the in-game phone, Scooter Bros, camera or gallery may interfere with SunshineGarage. If you see missing icons, incorrect photos or unexpected navigation, try a fresh GTA session with those mods disabled.
 
 ## What you can do
 
@@ -147,7 +151,7 @@ GTA VI tracks driving records by model. The first lookup can take a moment after
 <details>
 <summary>How do I update SunshineGarage?</summary>
 
-Back up your save and personal photos. Read the [release notes](https://github.com/Xyon-FS/SunshineGarage/releases/latest), stop the previous instance and follow [Getting started](#getting-started) with the new ELF. Check its checksum against the file from the same release.
+Back up your save and personal photos. Read the [notes for your chosen release](https://github.com/Xyon-FS/SunshineGarage/releases), stop the previous instance and follow [Getting started](#getting-started) with the new ELF. Check its checksum against the file from the same release.
 
 </details>
 

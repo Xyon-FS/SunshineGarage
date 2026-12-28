@@ -19,5 +19,7 @@ test-errors: build/desktop-test
 	cd build && MG295_FAST=0 MG309_MORE=1 MG311_TWO=1 MG_SPLIT=1 ./desktop-test
 	cd build && MG295_FAST=0 MG_IMPOUND=1 MG311_TWO=1 MG_SPLIT=1 ./desktop-test
 	cd build && MG295_FAST=0 MG_IMPOUND=1 MG_NO_ACTIVE=1 MG311_TWO=1 MG_SPLIT=1 ./desktop-test
+	cd build && SUN_CAMERA_RETURN=1 ./desktop-test
+	cd build && SUN_REOPEN=1 ./desktop-test
 	cd build && MG201_ACTIVE=1 ./desktop-test
 	cd build && for i in 51 52 53 54 55 56 57 58; do GARAGE_TEST=$$i ./desktop-test || exit 1; done

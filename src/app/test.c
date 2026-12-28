@@ -599,6 +599,57 @@ int main(void) {
         puts("PASS 321 suspended return, close while waiting, pause, one refresh, manual guard");
         desktop_stop();return 0;
     }
+    if(getenv("SUN_CAMERA_RETURN")){
+        extern void test_camera_interval(int,int);
+        extern void test_camera_row_active(void);
+        extern int camera_completed(void);
+        int n=calls,slot=s->ints[INT_SLOT];
+        for(int i=0;i<3;i++){
+            test_camera_row_active();
+            test_camera_interval(1,i==1);
+            desktop_phone(1,0,0);
+            assert(s->ints[INT_SLOT]>=273);
+            desktop_advance(1200);
+            desktop_phone(1,1,1);
+            if(i==2)desktop_event(EV_MG_GARAGE_FOCUS);
+            desktop_event(EV_MG_QUOTE_ROW);
+            if(i==2)assert(camera_completed());
+            if(i==1){
+                desktop_advance(1100);
+                assert(s->ints[INT_SLOT]>=273 && !s->ints[INT_READY]);
+            }
+            test_camera_interval(0,i==1);
+            for(int j=0;j<20;j++){
+                desktop_advance(50);
+                assert(!desktop_wait_jobs(2000));
+                if(i!=1 && j<14)assert(s->ints[INT_SLOT]>=273 && !s->ints[INT_READY]);
+            }
+            assert(s->ints[INT_SLOT]==slot && s->ints[INT_READY] && calls==n);
+        }
+        puts("PASS camera cancel, delayed import and same-batch focus return");
+        desktop_stop();return 0;
+    }
+    if(getenv("SUN_REOPEN")){
+        for(int i=0;i<3;i++){
+            desktop_phone(1,1,0);
+            desktop_advance(100);
+            if(i){
+                resume_scan(43);
+                desktop_event(EV_LAUNCHFOCUSEDAPP);
+            }
+            desktop_phone(1,1,1);
+            desktop_event(EV_MG_QUOTE_ROW);
+            for(int j=0;j<14;j++){
+                desktop_advance(50);
+                assert(!desktop_wait_jobs(2000));
+                assert(s->ints[INT_SLOT]>=273 && !s->ints[INT_READY]);
+            }
+            for(int j=0;j<50;j++){desktop_advance(50);assert(!desktop_wait_jobs(2000));}
+            assert(s->ints[INT_SLOT]<273 && s->ints[INT_READY]);
+        }
+        puts("PASS rapid reopen preserves splash minimum and returns to a usable card");
+        desktop_stop();return 0;
+    }
     if(getenv("MG300_ROW")){
         press(EV_NEXT);press(EV_NEXT);
         int n=calls,slot=s->ints[INT_SLOT];
@@ -914,9 +965,12 @@ int main(void) {
         assert(!strcmp(s->texts[TXT_R3],"Custom photo"));
         press(EV_NEXT);
         assert(s->ints[INT_PERSONAL]==3 && s->ints[INT_SLOT]==5);
-        desktop_advance(60);
+        assert(!mg_reading314());
+        desktop_advance(30);
         assert(s->ints[INT_PERSONAL]==3 && s->ints[INT_SLOT]==5);
-        desktop_advance(50);
+        desktop_advance(75);
+        assert(s->ints[INT_PERSONAL]==3 && s->ints[INT_SLOT]==5);
+        desktop_advance(20);
         assert(!s->ints[INT_PERSONAL] && s->ints[INT_SLOT]==5);
         puts("PASS PhotoB4 personal to catalog holds pair then reveals new slot");
         press(PHONE_EV_LEFT | EV_NEXT);
@@ -926,7 +980,7 @@ int main(void) {
         press(EV_NEXT);hold_preview313=1;
         press(PHONE_EV_LEFT | EV_NEXT);
         assert(s->ints[INT_PERSONAL]==3);
-        press(EV_NEXT);hold_preview313=0;desktop_advance(110);
+        press(EV_NEXT);hold_preview313=0;desktop_advance(125);
         assert(!s->ints[INT_PERSONAL] && s->ints[INT_SLOT]==5);
         hold_preview313=1;press(PHONE_EV_LEFT | EV_NEXT);
         assert(s->ints[INT_PERSONAL]==2);
@@ -935,12 +989,13 @@ int main(void) {
         press(EV_NEXT);assert(s->ints[INT_PERSONAL]==3);
         press(EV_NEXT);assert(s->ints[INT_PERSONAL]==3 && s->ints[INT_SLOT]!=5);
         desktop_phone(1,0,0);
-        desktop_advance(60);assert(s->ints[INT_PERSONAL]==3);
-        desktop_advance(50);assert(!s->ints[INT_PERSONAL]);
+        desktop_advance(30);assert(s->ints[INT_PERSONAL]==3);
+        desktop_advance(95);assert(!s->ints[INT_PERSONAL]);
         desktop_event(EV_MG_GARAGE_FOCUS);desktop_phone(1,1,1);
         assert(!desktop_wait_jobs(2000));desktop_advance(5);
         assert(s->ints[INT_READY] && s->ints[INT_SLOT]<273);
-        press(EV_PREV);assert(s->ints[INT_PERSONAL]==2);
+        press(EV_PREV);assert(s->ints[INT_PERSONAL]==0 && !mg_reading314());
+        puts("PASS CatalogABC known catalog to catalog without mask or read");
         press(EV_PREV);desktop_advance(60);
         assert(s->ints[INT_PERSONAL]==1 && s->ints[INT_SLOT]==4);
         assert(s->pictures[PIC_ARCHIVE].size==65536 && s->pictures[PIC_ARCHIVE_RIGHT].size==65536);
@@ -948,7 +1003,7 @@ int main(void) {
         press(EV_NEXT);hold_right_b1=1;press(PHONE_EV_LEFT | EV_NEXT);
         assert(s->ints[INT_PERSONAL]==4 && s->pictures[PIC_THUMB].size==16384);
         desktop_advance(40);assert(s->ints[INT_PERSONAL]==4);
-        press(EV_NEXT);desktop_advance(110);
+        press(EV_NEXT);desktop_advance(125);
         assert(!s->ints[INT_PERSONAL] && s->ints[INT_SLOT]==5);
         hold_right_b1=0;press(PHONE_EV_LEFT | EV_NEXT);
         assert(s->ints[INT_PERSONAL]==1);
@@ -957,7 +1012,9 @@ int main(void) {
         extern void mg_pause(int);
         mg_pause(1);desktop_advance(2000);mg_pause(0);
         desktop_advance(45);assert(s->ints[INT_PERSONAL]==4);
-        desktop_advance(35);assert(s->ints[INT_PERSONAL]==1);
+        desktop_advance(35);assert(s->ints[INT_PERSONAL]==4);
+        desktop_advance(25);assert(s->ints[INT_PERSONAL]==1);
+        puts("PASS HD cover persists through first 80ms on immediate ACK");
         extern int hold_thumb_b4;
         hold_thumb_b4=1;press(EV_NEXT);press(PHONE_EV_LEFT | EV_NEXT);
         desktop_advance(115);assert(s->ints[INT_PERSONAL]==3);
@@ -967,7 +1024,10 @@ int main(void) {
         puts("PASS PhotoB4 pause and thumbnail timeout fallback");
         puts("PASS PhotoB4 cover, cancellation and HD reveal");
         press(EV_NEXT);hold_right_b1=1;press(PHONE_EV_LEFT | EV_NEXT);
-        desktop_advance(120);assert(s->ints[INT_PERSONAL]==4);
+        desktop_advance(120);
+        assert((s->ints[INT_PERSONAL]==4 && s->pictures[PIC_THUMB].size==16384) ||
+               (s->ints[INT_PERSONAL]==5 && s->pictures[PIC_THUMB_B].size==16384) ||
+               (s->ints[INT_PERSONAL]==6 && s->pictures[PIC_THUMB_C].size==16384));
         desktop_advance(2100);assert(s->ints[INT_PERSONAL]==0);
         press(EV_RESTORE);assert(s->ints[INT_ADVANCE]!=3);
         press(EV_NEXT);press(PHONE_EV_LEFT | EV_NEXT);
@@ -1018,6 +1078,42 @@ int main(void) {
         press(PHONE_EV_LEFT | EV_NEXT);
         desktop_advance(60);assert(!s->ints[INT_PERSONAL]);
         puts("PASS 287 delayed explicit restore, switch cancels confirmation and revisit");
+        extern void probe_cached_car(unsigned);
+        probe_cached_car(0);desktop_advance(75);probe_cached_car(4);
+        const int slots[]={PIC_THUMB,PIC_THUMB_B,PIC_THUMB_C};
+        int first[3]={0};
+        for(int i=0;i<18;i++){
+            int car=i%3;
+            probe_cached_car(car+1);
+            int layer=s->ints[INT_PERSONAL];
+            assert(layer>=4 && layer<=6);
+            if(i<3)first[car]=layer;
+            assert(layer==first[car]);
+            assert(((unsigned char *)s->pictures[slots[layer-4]].data)[0]==car+1);
+            desktop_advance(50);
+            assert(((unsigned char *)s->pictures[PIC_ARCHIVE].data)[0]==4);
+        }
+        assert(first[0]!=first[1] && first[1]!=first[2] && first[0]!=first[2]);
+        desktop_advance(30);
+        assert(s->ints[INT_PERSONAL]==1 && ((unsigned char *)s->pictures[PIC_ARCHIVE].data)[0]==3);
+        desktop_advance(75);
+        probe_cached_car(1);probe_cached_car(2);probe_cached_car(3);
+        probe_cached_car(4);
+        assert(s->ints[INT_PERSONAL]==first[2]);
+        probe_cached_car(1);
+        assert(s->ints[INT_PERSONAL]==first[0]);
+        desktop_advance(75);
+        assert(s->ints[INT_PERSONAL]==1 && ((unsigned char *)s->pictures[PIC_ARCHIVE].data)[0]==1);
+        puts("PASS PreviewABC fourth change deferred and cancelled by resident hit");
+        puts("PASS PreviewABC rapid resident thumbnails, same model distinct cars");
+        extern void test_neighbors(int);
+        test_neighbors(-1);
+        assert(!desktop_wait_jobs(2000));desktop_advance(1);
+        for(int n=0;n<4;n++){
+            test_neighbors(n);
+            assert(!desktop_wait_jobs(2000));desktop_advance(1);
+        }
+        puts("PASS neighbors: foreground promotion, catalog miss, invalidation");
         desktop_stop();
         return 0;
     }

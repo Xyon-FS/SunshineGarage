@@ -96,25 +96,9 @@ static const char *resolve_image(const struct photo_name *name,uint64_t *image,u
     return NULL;
 }
 
-// Only request the additional BC1 blocks that belong to the visible M5 frame.
-// Every requested run is compared across both reads before saving a preview.
-static int read_edges(uint64_t image,unsigned char *dst){
-    static unsigned char needed[CAP_BLOCKS];
-    memset(needed,0,sizeof needed);
-    for(unsigned y=0;y<BLOCKS;y++)for(unsigned x=0;x<BLOCKS;x++){
-        unsigned p=offset64(x,y,5);
-        if(p>=CAP_BLOCKS || needed[p])return 0;
-        needed[p]=1;
-    }
-    memset(dst+SOURCE_BYTES,0,CAP_BYTES-SOURCE_BYTES);
-    for(unsigned p=BLOCKS*BLOCKS;p<CAP_BLOCKS;){
-        if(!needed[p]){p++;continue;}
-        unsigned start=p;
-        while(p<CAP_BLOCKS && needed[p] && p-start<512)p++;
-        if(!valid() || phone_game_read(image+start*8,dst+start*8,(p-start)*8)!=PHONE_GAME_OK)return 0;
-    }
-    return 1;
-}
+#ifndef SUN_ALBUM_HOST
+#include "photo_edges.h"
+#endif
 static const char *capture(void){
     struct photo_name current;
     if(!make_photo_name(job.photo,&current))return "Invalid ID";
@@ -130,14 +114,22 @@ static const char *capture(void){
     layout64=-1;
     for(int pass=0;pass<2;pass++){
         unsigned char *dst=pass?repeat:original;
+#ifdef SUN_ALBUM_HOST
+        if(!valid() || !sun_album_read(garage_pid,job.photo,first,dst,length,0))return "Album pixels unavailable";
+#else
         for(unsigned i=0;i<length;i+=4096){
             unsigned chunk=length-i<4096?length-i:4096;
             if(!valid() || phone_game_read(first+i,dst+i,chunk)!=PHONE_GAME_OK)return "Unreadable pixels";
         }
+#endif
         if(length==SOURCE_BYTES){
             if(!pass)layout64=detect_order();
             if(layout64!=0 && layout64!=5)return "Unexpected layout";
-            if(layout64==5 && !read_edges(first,dst))return "Unreadable edges";
+#ifdef SUN_ALBUM_HOST
+            if(layout64==5 && (!valid() || !sun_album_read(garage_pid,job.photo,first,dst+length,CAP_BYTES-length,1)))return "Album edges unavailable";
+#else
+            if(layout64==5 && !read_edges(first,dst,ot_dr))return "Unreadable edges";
+#endif
         }
         if(resolve_image(&current,&again,&again_length)||again!=first||again_length!=length)return "Image changed";
     }
@@ -206,6 +198,10 @@ static void *copy_worker(void *arg){
 }
 static void copy_done(void *result,int status,void *arg){
     local_busy=0;
+#ifdef GARAGE_COPY_DISPLAYED
+    phone_log("MG394 import op=%d status=%d ok=%d verified=%d detail=%s",job.op,status,result!=NULL,verified_shot,
+              status!=PHONE_JOB_DONE?"interrupted":result?"ok":note);
+#endif
     if(local_epoch!=epoch || !GARAGE_MEDIA_ALLOWED())return;
     if(audit_disk && (phone_game_pid()!=garage_pid || phone_game_supported()!=1)){
         phone_text(TXT_STATUS,"Session changed");return;

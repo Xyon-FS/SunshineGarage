@@ -29,6 +29,7 @@
 #endif
 #include "screen.h"
 #include "pictures.h"
+_Static_assert(PIC_THUMB_B==21 && PIC_THUMB_C==22 && sizeof PIC21==16384 && sizeof PIC22==16384,"Preview slots");
 _Static_assert(PIC_THUMB==19 && sizeof PIC19==16384,"Check host thumbnail priority slot");
 _Static_assert(PIC_ARCHIVE==0 && PIC_ARCHIVE_RIGHT==1 &&
                sizeof PIC0==65536 && sizeof PIC1==65536,"Photo pair requires two 256x256 BC7 slots");
@@ -424,6 +425,7 @@ static void hdr(struct ph_hdr *h, int type, size_t len) {
     memset(h, 0, sizeof *h); h->type = type; h->ver = PH_VER; h->len = (uint16_t)len; h->token = g_token;
     strncpy(h->slug, APP_SLUG, sizeof h->slug - 1);
 }
+#include "album_client.h"
 // ---- audio: reuse the registration socket, never wait for space or a reply ----
 static int audio_handle, audio_paused;
 static uint32_t audio_stream, audio_seq, audio_flags;
@@ -895,6 +897,7 @@ int main(void) {
     extern double mg_catalog_due318(void);
     extern double thumb_due(void);
     extern double mg_specs_due394(void);
+    extern int mg_stats_waiting(void);
     extern void mg_specs_frame394(void);
     double treg = 0, tping = 0, towner = 0, tvals = 0, ttick = 0, tlive = 0;
     for (;;) {
@@ -919,7 +922,7 @@ int main(void) {
 #ifdef FB_OWNED_PORTRAIT
         owned_tick(t);
 #endif
-        if (g_reg && t - tping > (phone_live_picture_supported() ? LIVE_PING_S : 1)) {
+        if (g_reg && t - tping > (phone_live_picture_supported() ? LIVE_PING_S : mg_stats_waiting() ? 0.15 : 1)) {
             tping = t; struct ph_hdr p; hdr(&p, PH_PING, sizeof p); tx(&p, sizeof p);
         }
         if (t - ttick < ((mg_opening() || camera_poll345())?0.04:PHONE_TICK_S)) {

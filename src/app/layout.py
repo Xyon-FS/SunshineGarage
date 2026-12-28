@@ -93,13 +93,15 @@ from PIL import Image
 textures=open('../garage-auto112/build/textures.txt').read().splitlines()
 picture=app.picture(Image.new('RGBA',(256,256),'#18202e'),256,tex='radio_mudclub',slot='archive')
 picture_right=app.picture(Image.new('RGBA',(256,256),'#18202e'),256,tex='audio_mix_vyb_01',slot='archive_right')
-personal=app.int('personal',max=4)
+personal=app.int('personal',max=6)
 slot=app.int('slot',max=len(textures)+4)
 from sunshine369 import paint,size_header,record_surface
 paint(app,globals())
 thumb=app.picture(Image.new('RGBA',(128,128),'#18202e'),128,tex='vehicle_underglow_off',slot='thumb')
 # Dedicated runtime has no shared credits page. Append after the fixed photo slots.
 record_bg=app.picture(record_surface(),128,tex='vehicle_anchor_off')
+thumb_b=app.picture(Image.new('RGBA',(128,128),'#18202e'),128,tex='vehicle_anchor',slot='thumb_b')
+thumb_c=app.picture(Image.new('RGBA',(128,128),'#18202e'),128,tex='vehicle_suspension',slot='thumb_c')
 def camera():
     row=look.cell('ROW_Camera','Take or replace photo',h=pt(45),ev='CAMERA',enabled=(advance,2))
     sel=beh(row,'selectable')
@@ -126,11 +128,14 @@ def home():
     private=ui.panel('PAN_Pair',[
         ui.image('IMG_Personal',picture,ui.LP(w=432,h=486,ha='HALIGN_LEFT'),fill=True),
         ui.image('IMG_PersonalRight',picture_right,ui.LP(w=432,h=486,ha='HALIGN_LEFT',m=(432,0,0,0)),fill=True)
-    ],ui.FILL())
+    ],ui.FILL(),binding=ui.S('BindingSet',ui.S('LinkRequests',
+        ui.bool_link('Visible',personal,4,'LESS'))))
     frame=ui.panel('PAN_Image',[ui.rect('RECT_Image',color=look.CELL,lp=ui.FILL()),
         ui.panel('PAN_Catalog',[image],ui.FILL()),
         layer('PAN_Personal',0,private),
         layer('PAN_Thumb',4,ui.image('IMG_Thumb',thumb,ui.FILL(),fill=True)),
+        layer('PAN_ThumbB',5,ui.image('IMG_ThumbB',thumb_b,ui.FILL(),fill=True)),
+        layer('PAN_ThumbC',6,ui.image('IMG_ThumbC',thumb_c,ui.FILL(),fill=True)),
         layer('PAN_WaitPhoto',2,ui.image('IMG_WaitPhoto',waiting_texture,ui.FILL(),fill=True))],ui.LP(w=864,h=486))
     launch=look.cell('ROW_Scooter','Retrieve vehicle',ev='PROBE',h=pt(45),enabled=(ready,1))
     # A disabled selectable still emits the grid focus event when reached.

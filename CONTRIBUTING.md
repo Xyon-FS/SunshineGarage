@@ -1,6 +1,6 @@
 # Contributing to SunshineGarage
 
-SunshineGarage aims to make the garage feel like a natural part of the in-game phone. We welcome changes that make common tasks easier while preserving the game's own rules, prices and confirmation steps.
+SunshineGarage aims to make the garage feel like a natural part of the in-game phone. I welcome changes that make common tasks easier while preserving the game's own rules, prices and confirmation steps.
 
 ## Report a problem or suggest an idea
 

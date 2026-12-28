@@ -16,7 +16,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:exec \
   sunshine-build:1 sh /project/tools/build.sh
 ```
 
-The build runs automated integrity checks and tests, then generates `build/SunshineGarage.elf`. A build timestamp can change the final checksum. Use the release checksum only for the downloaded ELF.
+The build runs automated integrity checks and tests, then generates `build/SunshineGarage.elf` and `build/SHA256SUMS.txt`. A build timestamp can change the final checksum. Use the release checksum only for the downloaded ELF.
 
 ## Editing the interface
 

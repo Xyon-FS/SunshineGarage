@@ -1037,6 +1037,7 @@ static void refresh(int automatic,int compare){
         if(!visible){phone_text(TXT_STATUS,"Find vehicles first");return;}
         if(!supported(job.pid)){end_splash();clear("Session changed");return;}
         if(partial || locked || !job.base){failure("Refresh unavailable");return;}
+        forget_absent();
         // Reuse only a completed or explicitly retryable scan.
 
         auto_pending=AUTO_IDLE;
@@ -1066,6 +1067,9 @@ static void refresh(int automatic,int compare){
 }
 #include <stdlib.h>
 #include "album203.h"
+#ifdef IDS_TEST
+void test_camera_row_active(void){album_mode=1;camera_row313=1;}
+#endif
 static int camera_hint319,held_shown319;
 #include "specs368.h"
 #include "gauges369.h"
@@ -1223,6 +1227,11 @@ static int can_read390(void){
            !selected.parent_conflict && !partial && !running &&
            resolve_selection()==page;
 }
+// Only request fresher host status while awaiting admission, never poll game data here.
+int mg_stats_waiting(void){
+    return details368 && pending386 && !busy386 && !worldpid386 &&
+           visible && tracking && !settling321 && !mg_paused() && phone_shown()==1;
+}
 static int recall390(int pid){
     if(busy386 || pid<=0 || pid!=pid390)return 0;
     struct record390 *r=record390(selected.item);
@@ -1289,10 +1298,14 @@ static void history386(void){
         int waiting=pending386 || busy386;
         double elapsed=mg_time()-opened386;
         int phase=waiting?(int)((elapsed>0?elapsed:0)*5.0)%4:-1;
-        if(phase==drawn386)return;
-        drawn386=phase;
+        int gate=waiting && !busy386 && !worldpid386 && elapsed>=1.0;
+        int state=phase+(gate?4:0);
+        if(state==drawn386)return;
+        if(gate && drawn386<4)
+            phone_log("MG394 stats waiting host gen=%u ms=%u",generation386,(unsigned)(mg_time()*1000));
+        drawn386=state;
         static const char *pulse[]={"\xc2\xb7","\xc2\xb7  \xc2\xb7","\xc2\xb7  \xc2\xb7  \xc2\xb7","\xc2\xb7  \xc2\xb7"};
-        phone_text(TXT_R1,waiting?"Reading stats":"Stats unavailable");
+        phone_text(TXT_R1,gate?"Waiting for GTA":waiting?"Reading stats":"Stats unavailable");
         phone_text(TXT_R2,waiting?pulse[phase]:" ");
         phone_int(INT_ADVANCE,10);
         return;
@@ -1307,6 +1320,7 @@ static void history386(void){
         phone_text(slots[n++],titles[i]);phone_text(slots[n++],read386.lines[i]);
     }
     phone_int(INT_ADVANCE,10+n/2);
+    phone_log("MG394 stats render gen=%u item=%08x rows=%d tab_ms=%.0f",generation386,selected.item,n/2,(mg_time()-opened386)*1000);
     while(n<6)phone_text(slots[n++]," ");
 }
 static void toggle386(void){
@@ -1316,6 +1330,7 @@ static void toggle386(void){
     if(!tab386){describe368();return;}
     if(can_read390())recall390(pending386);
     opened386=mg_time();drawn386=-2;
+    phone_log("MG394 stats tab gen=%u item=%08x ms=%u",generation386,selected.item,(unsigned)(opened386*1000));
     history386();
 }
 #endif
@@ -1381,6 +1396,7 @@ static int details_event368(int ev){
         int keepTab386=tab386;
         stop386();
 #endif
+        warm_direction=ev==EV_NEXT?1:-1;
         pick(next);
         moving318=1;render();moving318=0;
         describe368();
@@ -1392,12 +1408,35 @@ static int details_event368(int ev){
     return 1;
 }
 
+static void idle_neighbors(void){
+    if(!visible || !tracking || total<2 || page<0 || page>=total || partial || restored ||
+       locked || running || splash_deadline || restore_confirm || restoring || album_mode ||
+       camera_hint319 || camera_active() || settling321 || mg_paused() || !phone_live() ||
+       phone_shown()!=1 || photo_busy || photo_pending || preview_wait || catalog_caption318 ||
+       warm_busy || preview_failed || phone_now()<warm_next ||
+       !supported(job.pid) || resolve_selection()!=page)return;
+    warm_next=phone_now()+0.030;
+    struct photo_key keys[3]={0};
+    int count=0;
+    for(int n=0;n<3 && n<total;n++){
+        int delta=n==0?0:n==1?warm_direction:-warm_direction;
+        int idx=at_position((page+total+delta)%total);
+        if(idx<0 || idx>=total || list[idx].disagree || list[idx].parent_conflict)continue;
+        int unique=1;
+        for(int j=0;j<total;j++)
+            if(j!=idx && !memcmp(list[idx].id,list[j].id,sizeof list[idx].id))unique=0;
+        if(!unique)continue;
+        keys[count].item=list[idx].item;
+        memcpy(keys[count++].id,list[idx].id,sizeof keys[0].id);
+    }
+    if(count>1)warm_neighbors(keys,count);
+}
 void app_tick(double ignored) {
     if(mg_paused() && (phone_live() || camera_active()) && (!visible || same_game(job.pid)))return;
     check_return();
     reveal313();reveal318();
     if(splash_deadline && staged_card<0 && !running && phone_now()>=splash_deadline)end_splash();
-    if(splash_deadline && staged_card>0 && visible && same_game(job.pid) &&
+    if(splash_deadline && staged_card>0 && !camera_active() && !camera_completed() && visible && same_game(job.pid) &&
        !running && !photo_busy && !photo_pending && !retry284 &&
        (!preview_wait || phone_now()-preview_sent314>=0.45) &&
        auto_pending!=AUTO_WAITING && phone_shown()==1 && phone_now()>=splash_deadline){
@@ -1462,6 +1501,7 @@ void app_tick(double ignored) {
         refresh(1,0);
     }
     if(armed && (phone_now()>=until || !supported(armed))) failure("Check again");
+    if(!armed && !retry284 && !auto_pending)idle_neighbors();
 }
 void app_event(int ev) {
 #ifndef IDS_TEST
@@ -1750,6 +1790,7 @@ void app_event(int ev) {
         int n=total;
         int next=(page<0 || page>=n)?(ev==EV_NEXT?0:n-1):(page+(ev==EV_NEXT?1:n-1))%n;
         tracking=1;
+        warm_direction=ev==EV_NEXT?1:-1;
         pick(next);
         moving318=1;render();moving318=0;offer_quote();
         if(keep_camera361 && phone_shown()==1)camera_row313=1;
@@ -1945,6 +1986,49 @@ void test_duplicate_vehicles(void){
     assert(restore_file(NULL) && !archive_read(paths[0],&saved,&keys[0]));
     assert(archive_read(paths[1],&saved,&keys[1]) && saved.original[0]==2);
     puts("PASS per-GUID photo files, replacement, cross-read rejection and isolated restore");
+}
+void probe_cached_car(unsigned car){
+    if(!car){
+        hide_photo();
+        for(unsigned i=0;i<4;i++){
+            cache[i].car=(struct photo_key){.item=88,.id={i+1}};
+            memset(cache[i].thumb,i+1,THUMB_BYTES);
+            memset(cache[i].pixels,i+1,sizeof cache[i].pixels);
+            memset(cache[i].digest,0,sizeof cache[i].digest);
+        }
+        cached=cursor=4;return;
+    }
+    moving318=1;select_photo(&cache[car-1].car);moving318=0;
+}
+void test_neighbors(int phase){
+    static struct photo_key keys[3];
+    if(phase<0){tracking=0;return;}
+    if(phase==0){
+        hide_photo();
+        assert(!warm_busy);tracking=0;
+        keys[0]=(struct photo_key){.item=88,.id={101}};
+        keys[1]=(struct photo_key){.item=88,.id={102}};
+        keys[2]=(struct photo_key){.item=88,.id={103}};
+        static struct vehicle_copy f;
+        memcpy(f.magic,"GF66",4);f.id=321;f.car=keys[1];
+        for(unsigned i=0;i<BYTES;i+=16)f.pixels[i]=64;
+        digest(&f,f.digest);
+        char path[256];assert(photo_path(path,sizeof path,&keys[1]));
+        FILE *out=fopen(path,"wb");assert(out && fwrite(&f,1,FILE_BYTES,out)==FILE_BYTES && !fclose(out));
+        warm_neighbors(keys,3);assert(warm_busy && !photo_busy);
+        select_photo(&keys[1]);assert(reading314 && photo_pending && !photo_busy);
+    }else if(phase==1){
+        assert(cached==1 && !photo_pending && !warm_busy && !reading314 && pair_displayed);
+        warm_neighbors(keys,3);warm_neighbors(keys,3);
+        assert(warm_busy);
+    }else if(phase==2){
+        assert(!warm_busy && absent_count==1 && pair_displayed);
+        assert(!memcmp(&absent[0],&keys[2],sizeof keys[2]));
+        hide_photo();warm_neighbors(keys,3);assert(warm_busy);
+        reset_cache();
+    }else{
+        assert(!warm_busy && !cached && !absent_count);
+    }
 }
 void fixture200(int mode){
     assert(!photo_busy && !photo_pending && selected.item==0x8c1c772fu);

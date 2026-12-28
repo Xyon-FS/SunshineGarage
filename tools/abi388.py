@@ -8,6 +8,11 @@ call = """    mov r12, rsp
     mov rsp, r12"""
 
 def adapt(text):
+    # FruitBasket 0.3.10 (2529571). The text notification runs after
+    # rawset has unwound its frame. Preserve its caller's alignment.
+    before = ".rs_nb:\n    mov rax, rdi\n    call notice\n.rs_x:"
+    assert text.count(before) == 1, "Unexpected rawset notification"
+    text = text.replace(before, before.replace("call notice", "jmp notice"))
     pre, body = text.split('.ncall:\n')
     body, post = body.split('    lock inc dword [NCDONE]')
     assert body.count('    call rax\n') == 1
@@ -23,6 +28,7 @@ def adapt(text):
 
 def fixture(text):
     helpers=text[text.index('\nsave:\n'):text.index('\nnotice:')]
+    tail=text.split('\n.rs_nb:\n',1)[1].split('\ncur:',1)[0]
     return """bits 64
 default rel
 section .text
@@ -32,6 +38,9 @@ main:
     push r13
     push r14
     mov r13, rsp
+    call text_tail
+    test eax, eax
+    jnz .fail
     mov r14d, 20000
 .loop:
     test r14d, 1
@@ -63,6 +72,9 @@ main:
     pop r13
     pop r12
     ret
+text_tail:
+""" + tail + """
+notice:
 check_spill:
     push rbp
     mov rbp, rsp

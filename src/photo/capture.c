@@ -16,7 +16,11 @@ extern double mg_time(void);
 // Keep the validated photo transaction isolated from the garage scanner.
 // Only the public event filter below may start or commit a transaction.
 #ifdef IDS_TEST
+#define SUN_CAMERA_TEST 1
 #undef IDS_TEST
+#elif !defined(PHOTO_TEST)
+#define SUN_ALBUM_HOST 1
+extern int sun_album_read(int,uint32_t,uint64_t,void *,unsigned,int);
 #endif
 #ifdef PHOTO_TEST
 #define GARAGE_PHOTO_DIR "photos"
@@ -45,7 +49,9 @@ static atomic_int transaction;
 // A preparation belongs to the current album. The car is pinned only on Accept.
 static int prepared, preparing, watching, submitted, hidden, focused, enabled;
 static double poll_at, close_at, launch_time;
-static int completed,exit340;
+static int completed,exit340,import_started;
+int camera_returning(void){return transaction && exit340 && hidden;}
+int camera_import_started(void){return import_started;}
 static unsigned added340;
 static uint32_t candidate340;
 int camera_completed(void){return completed;}
@@ -62,8 +68,22 @@ static void stop_camera(const char *reason){
     phone_int(INT_STAGE,0);
     phone_text(TXT_STATUS,reason);
 }
+#ifdef SUN_CAMERA_TEST
+// Simulate the asynchronous interval between confirmed camera exit and result.
+void test_camera_interval(int begin,int imported){
+    if(begin){
+        transaction=watching=exit340=running=1;
+        completed=hidden=0;
+        import_started=imported;
+        close_at=phone_now()+5;
+    }else{
+        running=0;
+        if(transaction)stop_camera(imported?"Photo saved - album restored":"No new photo");
+    }
+}
+#endif
 void camera_reset(int game_changed){
-    if(transaction && !game_changed)return;
+    if((transaction || completed) && !game_changed)return;
     ++epoch;
     if(running)phone_job_cancel_owner(1);
     if(local_busy)phone_job_cancel_owner(2);
@@ -358,7 +378,7 @@ int camera_launch(int session,const uint32_t id[4],uint32_t item,const char *pri
     transaction=watching=1;
     launch_time=phone_now();
     fast_until347=0;edge346=0;blocked344=0;attempts344=sent344=0;seen344=0;
-    exit340=0;candidate340=added340=0;shot.expires=DBL_MAX;
+    import_started=0;exit340=0;candidate340=added340=0;shot.expires=DBL_MAX;
     shot.phase=AWAY69;
     poll_at=launch_time;close_at=0;
     outcome=NULL;
@@ -401,6 +421,7 @@ void camera_tick(int selectable){
         shot_hint=0;
         if(fresh_save){
             reclaim_requested=exit340 && hidden && candidate340==job.photo;
+            import_started=1;
             start_copy(1);
             return;
         }

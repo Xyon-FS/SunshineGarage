@@ -44,6 +44,7 @@
 #include <dirent.h>
 #include <ps5/kernel.h>
 #include <ps5/mdbg.h>
+#include <errno.h>
 #include "copy_bounds.h"
 #include "proto.h"
 #include "audio_settings.h"
@@ -217,11 +218,12 @@ static uint64_t proc_cr3(pid_t pid) {
     if (!vms || kernel_copyout((intptr_t)(vms + KERNEL_OFFSET_VMSPACE_VM_PMAP + 32), d, sizeof d)) return 0;
     g_dmap = d[0] - d[1]; return d[1];
 }
+static uint64_t g_noent;     // v2p: the last entry it found without memory
 static uint64_t v2p(uint64_t va, uint64_t *lim) {
     uint64_t e = g_cr3 & 0x000ffffffffff000ull;
     for (int sh = 39; sh >= 12; sh -= 9) {
         e = (uint64_t)kernel_getlong((intptr_t)(g_dmap + e + ((va >> sh) & 0x1ff) * 8));
-        if (!(e & 1)) return (uint64_t)-1;
+        if (!(e & 1)) { g_noent = e; return (uint64_t)-1; }
         if ((e & 0x80) || sh == 12) {
             e &= (1ull << 52) - (1ull << sh); e |= va & ((1ull << sh) - 1);
             if (lim) *lim = (e | ((1ull << sh) - 1)) + 1; return e;
@@ -248,23 +250,51 @@ static int prw(uint64_t va, void *buf, size_t len, int w) {
     }
     return 0;
 }
+static int paused332(void);
+// The game's GPU memory (its textures' pixels, copy_bounds.h fb_gpu_range): only ever through its page tables. The
+// debugger call works there too, until it meets a block the game has reserved but not filled: that stops the whole
+// console. A texture made while the game loads can point into one for a moment, and phoned painted its apps' pictures
+// right then: the kernel panics on the loading screen. Here such a page is not present, an error, and the picture's next
+// pass (0.5 s) tries again. A game on its way out is left alone: its page tables go away under it.
+static int game_leaving(void) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)g_pid}; static uint8_t b[8192]; size_t len = sizeof b;
+    if (g_pid <= 0 || sysctl(mib, 4, b, &len, NULL, 0) || len < sizeof(struct kinfo_proc)) return 1;
+    const struct kinfo_proc *k = (const struct kinfo_proc *)b;
+    return k->ki_pid != g_pid || k->ki_stat == 5 || (k->ki_flag & 0x2000);   // (SZOMB, P_WEXIT)
+}
+static int gpu_copy(uint64_t a, void *b, size_t n, int w) {
+    if (!fb_copy_range_ok(a, (uintptr_t)b, n)) return -1;
+    static pid_t said; static unsigned nskip;
+    for (size_t o = 0; o < n; ) {
+        size_t c = n - o < 0x4000 ? n - o : 0x4000;
+        if (paused332() || game_leaving()) return -1;
+        if (prw(a + o, (uint8_t *)b + o, c, w)) {
+            if (said != g_pid) { said = g_pid; nskip = 0; }
+            if (++nskip <= 5) L("gpu memory %lx: not there yet (entry %lx), left for the next pass", (unsigned long)(a + o), (unsigned long)g_noent);
+            return -1; }
+        o += c;
+    }
+    return 0;
+}
 // data (bss/heap): through the process first, which also pages in memory the game has not touched yet
 static int data_piece(uint64_t a, void *b, size_t n, void *context) {
     int w = *(const int *)context;
+    if (fb_gpu_range(a, n)) return gpu_copy(a, b, n, w);
     int result = w ? kernel_proc_copyin(g_pid, b, (intptr_t)a, n) : kernel_proc_copyout(g_pid, (intptr_t)a, b, n);
     // Keep the existing fallback, limited to this one piece. A failed piece
     // never causes the complete logical transfer to be replayed.
     return result ? prw(a, b, n, w) : 0;
 }
-static int dw(uint64_t a, const void *b, size_t n) { int w = 1; return fb_copy_bounded(a, (void *)b, n, data_piece, &w); }
-static int dr(uint64_t a, void *b, size_t n) { int w = 0; return fb_copy_bounded(a, b, n, data_piece, &w); }
-// a picture's pixels in one go (~8 ms for 64 KB; 4 KB pieces took ~40), pieces only if that fails.
+static int dw(uint64_t a, const void *b, size_t n) { int w = 1; if (fb_gpu_range(a, n)) return gpu_copy(a, (void *)b, n, 1); return fb_copy_bounded(a, (void *)b, n, data_piece, &w); }
+static int dr(uint64_t a, void *b, size_t n) { int w = 0; if (fb_gpu_range(a, n)) return gpu_copy(a, b, n, 0); return fb_copy_bounded(a, b, n, data_piece, &w); }
+// a picture's pixels. In the game's GPU memory: gpu_copy. In ours (gm_get: plain memory of the game's) in one go (~8 ms
+// for 64 KB; 4 KB pieces took ~40), pieces only if that fails.
 // The one go is mdbg's alone, never kernel_proc_copyin / copyout: when mdbg fails those fall back to the SDK's pipe with
 // whole game pages (16 KB and up), and a pipe write of 8 KB or more waits for a reader that never comes. phoned hung there
 // for good (wait channel pipdwt) while it made a home icon, and the icons after it were never drawn. That fallback also
 // runs past the buffer's end on its last page. A piece (copy_bounds.h: 4 KB at most, within one page) does neither.
-static int dw_pixels(uint64_t a, const void *b, size_t n) { return mdbg_copyin(g_pid, b, (intptr_t)a, n) ? dw(a, b, n) : 0; }
-static int dr_pixels(uint64_t a, void *b, size_t n) { return mdbg_copyout(g_pid, (intptr_t)a, b, n) ? dr(a, b, n) : 0; }
+static int dw_pixels(uint64_t a, const void *b, size_t n) { return fb_gpu_range(a, n) || mdbg_copyin(g_pid, b, (intptr_t)a, n) ? dw(a, b, n) : 0; }
+static int dr_pixels(uint64_t a, void *b, size_t n) { return fb_gpu_range(a, n) || mdbg_copyout(g_pid, (intptr_t)a, b, n) ? dr(a, b, n) : 0; }
 static uint32_t rdw(uint64_t a) { uint32_t v = 0; dr(a, &v, 4); return v; }
 static uint64_t rq(uint64_t a) { uint64_t v = 0; dr(a, &v, 8); return v; }
 static int w32(uint64_t a, uint32_t v) { return dw(a, &v, 4); }
@@ -296,6 +326,9 @@ static void jmp_at(uint8_t j[8], const uint8_t orig[8], uint64_t site, uint64_t 
 #define CP_HI  0x805ae000ull   // (above: phoned's own code, spring.inc: 0x805ae000..0x805b0000)
 #define CP_N   64
 #define CODEF  PDIR "/code"
+#define HKF    PDIR "/hooks"     // per game process, like CODEF: only read after cp_session, which removes an earlier game's
+#define ROF    PDIR "/rodata"
+#define GMF    PDIR "/gpumem"
 #define CP_SETTLE 15.0   // seconds a code space mismatch must stay before it counts (cp_module)
 static const uint8_t CP_SIG[16] = {0x48,0x83,0x3d,0xc2,0xe0,0x18,0x00,0x00,0x75,0xac,0xeb,0xb6,0x31,0xdb,0xeb,0xe7};   // its last code bytes
 static int cp_module(void) {   // 1 the module is the known build, 0 another, -1 not loaded yet (unreadable, or still zero)
@@ -405,6 +438,7 @@ struct app {
         uint8_t *still;   // live page: the registered image while data holds frames (orig is the game's)
         uint8_t sync, staged, accepted, *queued;   // staged for a commit, complete gen, last submitted gen, its pixels until VDONE
         uint8_t pair_tag; uint8_t dgen, sgen, sok;   // the generation in data; the one painted in the texture (sok: it's there now: PH_PICS_SHOWN)
+        uint8_t attempts; double retry_at;
         uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash, repaint, live, lnew; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem, owned; uint16_t nre; double tre, tlive; char painted[65]; } pic[PH_MAXPICS];   // owned: the texture painted at mem; painted: sha256 of what the last good write put there; repaint: the last write failed   // nre, tre: repaints of this texture memory (pic_tick)   // stage: a new generation arriving   // live: moving pictures (phone_frame), lnew: a frame not shown yet
 };
 static struct app A[NAPPS];
@@ -1178,6 +1212,8 @@ static int progress367(struct meter367 *m,int mode,unsigned token,double now){
 }
 
 static int preview350;
+// A transient visual state only, never written to the actual quote slot.
+static struct { int pid, code; uint32_t token; double start; } glass_press;
 static void values_sync(int routePreview) {
     if (!live()) return;
     // the latest of every value at VDATA (one write: VS1, the data, VS2); the cave applies what changed on its next
@@ -1196,7 +1232,17 @@ static void values_sync(int routePreview) {
         else if((stage==4 || stage==5) && A[g_active].shown)mode394=stage;
     }
     int value394=progress367(&clock394,mode394,mode394?A[g_active].token:0,frame_now394);
-    pend |= sent394!=value394;
+    static int sent_glass;
+    int glass=0;
+    if(glass_press.code){
+        double age=frame_now394-glass_press.start;
+        if(age>=0 && age<0.145 && g_pid==glass_press.pid && g_active>=0 &&
+           A[g_active].used && A[g_active].shown && A[g_active].token==glass_press.token &&
+           !strcmp(A[g_active].slug,"garagename") && !g_iv[2] && !preview350 && !routePreview)
+            glass=glass_press.code;
+        else glass_press.code=0;
+    }
+    pend |= sent394!=value394 || glass!=sent_glass;
     if (pend || mask != g_vmask || (last365.retry && frame_now394>=last365.retry)) {
         uint32_t d[2 + NV], s = g_vseq + 1; d[0] = mask; d[1] = g_vgen; for (int i = 0; i < NV; i++) d[2 + i] = (uint32_t)g_iv[i];
         struct frame365 next394={0};
@@ -1207,9 +1253,10 @@ static void values_sync(int routePreview) {
         if(g_active>=0 && A[g_active].used && !strcmp(A[g_active].slug,"garagename"))
             d[2+ISLOT(0)]=sunshine_badge(d[2+ISLOT(0)]);
         if(value394)d[2]=value394;
+        if(glass)d[2+2]=glass;
         if(preview350 && !g_iv[2])d[2+2]=159;
         if (!w32(VS1, s) && !dw(VDATA, d, sizeof d) && !w32(VS2, s)) {
-            sent394=value394; last365=next394; g_vseq = s; g_vmask = mask; for (int i = 0; i < NV; i++) if (mask >> i & 1 && !g_isent[i]) { g_isent[i] = 1; g_vat[i] = s; } lag_pub(); }
+            sent_glass=glass; sent394=value394; last365=next394; g_vseq = s; g_vmask = mask; for (int i = 0; i < NV; i++) if (mask >> i & 1 && !g_isent[i]) { g_isent[i] = 1; g_vat[i] = s; } lag_pub(); }
     }
     if (!g_gbusy && !rdw(TREQ)) {           // up to 4 short texts per request (4 TXT buffers of 0x80); a long one goes
         uint32_t dst[4] = {0}; int n = 0, idx[4];   // alone, across all 4 (they are contiguous: the cave reads to the NUL)
@@ -2275,6 +2322,14 @@ static void live_tick(double t) {
 }
 #define REPAINT_S 5.0
 #define REPAINT_MAX 6
+// Short retries are for a new image only. Keep the existing protection
+// for a texture that was successfully painted and then overwritten.
+static double next_pic_retry;
+static void pic_defer(struct pic *p) {
+    if (p->attempts >= 3) return;  // leave further attempts to the usual pass
+    p->retry_at = phone_now() + 0.020 * ++p->attempts;
+    if (!next_pic_retry || p->retry_at < next_pic_retry) next_pic_retry = p->retry_at;
+}
 static uint32_t g_shown_due;   // apps with new pixels painted: PH_PICS_SHOWN goes to them (pics_shown_tick)
 static void pic_unclaim(int k, struct pic *p) {   // app k's picture leaves its texture to another app's
     p->mem = 0; p->painted[0] = 0;
@@ -2293,8 +2348,17 @@ static void pic_tick(int k, int i) {        // one picture: find its texture, pa
     struct pic *p = &A[k].pic[i]; uint64_t mem = 0;
     if(i<2 && p->pair_tag && !paired_ready(&A[k]))return;
     if (!p->key || !p->done || live_owns(p)) return;   // moving: live_tick keeps it
-    if (!p->tex || !tex_check(p->tex, p, &mem)) { p->tex = tex_find(p); if (!p->tex || !tex_check(p->tex, p, &mem)) { p->tex = 0; return; } }
-    if (!pic_shared(p->key) && tex_taken(p->tex, p)) {   // another name resolving to a texture an app already paints (the game's fallback for a missing one)
+    if (p->retry_at && p->retry_at > phone_now()) return;
+    p->retry_at = 0;
+    if (!p->tex || !tex_check(p->tex, p, &mem)) {
+        p->tex = tex_find(p);
+        if (!p->tex || !tex_check(p->tex, p, &mem)) {
+            p->tex = 0;
+            if (!p->mem && (i < 2 || i == 19 || i == 21 || i == 22)) pic_defer(p);
+            return;
+        }
+    }
+    if ((!pic_shared(p->key) || i==21 || i==22) && tex_taken(p->tex, p)) {   // another name resolving to a texture an app already paints (the game's fallback for a missing one)
         if (!p->clash) { p->clash = 1; L("picture %d of %s: texture %lx (key %016lx) already painted by another picture: skipped", i, A[k].slug, (unsigned long)p->tex, (unsigned long)p->key); }
         p->tex = 0; return; }
     // several apps with a picture in this texture: one paints it, the others leave it (p->mem 0) until it is theirs.
@@ -2332,19 +2396,34 @@ static void pic_tick(int k, int i) {        // one picture: find its texture, pa
         o = r; }
     if (mem != p->mem) {                // new (or the game reloaded it): keep the original pixels, then ours
         uint8_t first[16];
-        if (dr(mem, first, 16)) return;
+        if (dr(mem, first, 16)) { pic_defer(p); return; }
         p->nre = 0; p->tre = 0;
         // the original pixels, once (the same texture after a reload; a shared one's come from the app before:
         // what is there now may be that app's logo)
-        if (!p->orig && memcmp(first, p->data, 16) && !(o && pic_painted_by_other(p, first)) && (p->orig = malloc(p->size)) && dr(mem, p->orig, p->size)) { free(p->orig); p->orig = NULL; }
-        if (!tex_check(p->tex, p, &mem)) return;   // re-validated right before the write
+        uint8_t *backup = NULL;
+        if (!p->orig && (!p->owned || memcmp(first, p->data, 16)) && !(o && pic_painted_by_other(p, first))) {
+            backup = malloc(p->size);
+            if (!backup || dr(mem, backup, p->size)) {
+                free(backup); pic_defer(p); return;
+            }
+            // A later photo can differ even when the first one was identical.
+            int photo = i < 2 || i == 19 || i == 21 || i == 22;
+            if (!photo && !memcmp(backup, p->data, p->size)) { free(backup); backup = NULL; }
+        }
+        uint64_t checked;
+        if (!tex_check(p->tex, p, &checked) || checked != mem) {
+            free(backup); pic_defer(p); return;
+        }
+        if (backup) p->orig = backup;
         int measure316=match316(&A[k],i,p->dgen);
         if(measure316)trace316.paint=phone_now();
         int rc = pic_paint(p, mem);
         if(measure316)trace316.done=phone_now();
-        p->mem = mem; p->owned = p->tex;
         L("picture %d of %s -> texture %lx (%ux%u) pixels %lx: rc %d", i, A[k].slug, (unsigned long)p->tex, p->w, p->h, (unsigned long)mem, rc);
-        if (!rc) g_shown_due |= 1u << k;   // (PH_PICS_SHOWN after the pass: the app may be waiting to show it)
+        if (rc) { pic_defer(p); return; }
+        p->attempts = 0;
+        p->mem = mem; p->owned = p->tex;
+        g_shown_due |= 1u << k;
         return;
     }
     // our pixels overwritten while the texture still points at the same memory: the game re-uploaded it (paint again),
@@ -2356,17 +2435,20 @@ static void pic_tick(int k, int i) {        // one picture: find its texture, pa
     if ((p->repaint || memcmp(a, p->data, 16) || memcmp(b, p->data + mid, 16)) && tex_check(p->tex, p, &mem) && mem == p->mem) {
         p->tre = now;
         if (++p->nre == REPAINT_MAX) { L("picture %d of %s: its texture keeps changing under it: not painted again at %lx", i, A[k].slug, (unsigned long)mem); return; }
-        L("picture %d of %s painted again (rc %d)", i, A[k].slug, pic_paint(p, mem));
+        int rc = pic_paint(p, mem);
+        if (!rc) g_shown_due |= 1u << k;
+        L("picture %d of %s painted again (rc %d)", i, A[k].slug, rc);
     }
 }
 // Do not reset the shared cursor. A complete new generation gets one early turn.
 static uint32_t right_due_b1,thumb_due_b4;
+static unsigned thumb_slot_b4;
 static int preview317(void){
     int left_due=trace316.gen && trace316.last && !trace316.tick;
     if(thumb_due_b4){
         uint32_t token=thumb_due_b4;thumb_due_b4=0;
-        for(int k=0;k<NAPPS;k++)if(A[k].used && A[k].shown && A[k].token==token && A[k].npics>19){
-            pic_tick(k,19);
+        for(int k=0;k<NAPPS;k++)if(A[k].used && A[k].shown && A[k].token==token && A[k].npics>thumb_slot_b4){
+            pic_tick(k,thumb_slot_b4);
             return 1;
         }
     }
@@ -2404,10 +2486,29 @@ static int preview317(void){
     right_due_b1=0;
     return 0;
 }
+static int pic_retries(double t) {
+    if (!next_pic_retry || t < next_pic_retry || paused332()) return 0;
+    next_pic_retry = 0;
+    int ran = 0;
+    for (int k = 0; k < NAPPS; k++) if (A[k].used && A[k].shown) {
+        for (int i = 0; i < A[k].npics; i++) {
+            struct pic *p = &A[k].pic[i];
+            if (!p->retry_at) continue;
+            if (!ran && p->retry_at <= t) {
+                p->retry_at = 0;
+                pic_tick(k, i);
+                ran = 1;
+            } else if (!next_pic_retry || p->retry_at < next_pic_retry)
+                next_pic_retry = p->retry_at;
+        }
+    }
+    return ran;
+}
 static void pics_tick(double t) {          // every 0.5 s a pass over every picture, spread over loop passes (3 ms each) so the
     static double tl; static int cur = -1;   // value writes are never held up behind it
     if (g_pid < 0) return;
     if(preview317())return;
+    if (pic_retries(t)) return;
     if (cur < 0) { if (t - tl < 0.5 && !g_picnow) return; tl = t; cur = 0; g_picnow = 0;
         { static double t0; if (!t0) t0 = t; if (t - t0 > 20 && live()) tex_probe(); } }
     double t1 = phone_now();
@@ -2588,14 +2689,15 @@ static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // 
                     if(p->ngot==nch && mp->idx==1 && mp->gen && !mp->flags &&
                        p->key==0xdbf19eaef93e96f9ull && !strcmp(a->slug,"garagename"))
                         right_due_b1=a->token;
-                    if(p->ngot==nch && mp->idx==19 && mp->gen && !mp->flags &&
-                       p->size==16384 && !strcmp(a->slug,"garagename"))thumb_due_b4=a->token;
+                    if(p->ngot==nch && (mp->idx==19 || mp->idx==21 || mp->idx==22) && mp->gen && !mp->flags &&
+                       p->size==16384 && !strcmp(a->slug,"garagename")){thumb_slot_b4=mp->idx;thumb_due_b4=a->token;}
                     if(p->ngot==nch && match316(a,mp->idx,mp->gen))trace316.last=phone_now();
                     if (p->ngot == nch && (page || p->icon) && !live_bc7_valid(dst, p->size)) {
                         if (!p->done) { memset(p->got, 0, nch); p->ngot = 0; }
                         return;
                     }
                     if (p->ngot == nch && p->icon) p->crc = crc32c(dst, p->size);
+                    if (p->ngot == nch) { p->retry_at = 0; p->attempts = 0; }
                     if (p->ngot == nch && sync) p->staged = mp->gen;   // keep even the first frame out of pic_tick
                     else if (p->ngot == nch && !p->done) { p->done = 1; p->dgen = mp->gen; L("app %s: picture %d complete (%u bytes)", a->slug, mp->idx, p->size); }
                     else if (p->ngot == nch) { uint8_t *t = p->data; p->data = p->stage; p->stage = t; p->dgen = mp->gen;
@@ -2609,39 +2711,121 @@ static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // 
 // (its code ends at 0x805ac04e, its code mapping at 0x805b0000) has 16 KB of zeros no mod uses; rel32 reaches it from
 // eboot code above 0x5b0000. Blocks: 64-aligned, 64 apart, ud2 until their owner writes them, a ledger per game process
 // (<PDIR>/code, so a phoned taking over keeps it). Nothing is freed until the game closes; the same tag gets its block back.
+// "This game process" is its pid and its SESSION, never the pid alone: after a console restart GTA often gets the pid it
+// had before. A ledger from before the restart then passed for this game's, phoned handed out "our" data blocks at the
+// old addresses, in memory the new game used for its own objects, and GTA crashed minutes in (0.2.0 - 0.3.8).
+// Every other per-game file (hooks, rodata, gpumem) is only read once cp_session has settled whose the ledger is.
 static struct { char tag[32]; uint64_t at; uint32_t len; } g_cp[CP_N];
 static int g_cpn, g_cpok; static pid_t g_cppid = -1;
 static uint8_t g_cpimg[CP_HI - CP_LO], g_cpknown[CP_HI - CP_LO];   // cp_write: what phoned last wrote there for this game (lost when phoned restarts: old bytes then)
 #define DP_SIZE 0x10000u
 static struct { char tag[32]; uint64_t at; uint32_t len; } g_dp[CP_N];
 static int g_dpn; static uint64_t g_dpbase; static pid_t g_dppid = -1;
-static void dp_load(void);
-static void cp_save(void) {
-    if (g_cppid == g_pid && g_dppid != g_pid) dp_load();   // keep unread data entries before replacing the ledger
-    FILE *f = fopen(CODEF ".new", "w"); if (!f) return;
-    fprintf(f, "pid %d\n", (int)g_cppid); for (int i = 0; i < g_cpn; i++) fprintf(f, "%lx %u %s\n", (unsigned long)g_cp[i].at, g_cp[i].len, g_cp[i].tag);
+static uint32_t g_cpses;   // the game's SESSION as the ledger has it (0: not hooked yet, or not at all)
+static void dp_load(const char *ledger);
+static int game_session(uint32_t *s) {   // SESSION (0: phoned hasn't hooked this game); -1: the game can't be read now
+    uint32_t app; if (dr(APPID, &app, 4) || dr(SESSION, s, 4)) return -1;
+    if (app != HOST_ID) *s = 0;
+    return 0;
+}
+static int cp_unsaved;
+static int cp_save(void) {
+    cp_unsaved = 1;
+    FILE *f = fopen(CODEF ".new", "w"); if (!f) { L("session: cannot open ledger"); return 0; }
+    fprintf(f, "pid %d session %x\n", (int)g_cppid, g_cpses); for (int i = 0; i < g_cpn; i++) fprintf(f, "%lx %u %s\n", (unsigned long)g_cp[i].at, g_cp[i].len, g_cp[i].tag);
     if (g_dppid == g_cppid) {   // the data space's (dp_*), when it belongs to this game
         if (g_dpbase) fprintf(f, "D %lx %u\n", (unsigned long)g_dpbase, DP_SIZE);
         for (int i = 0; i < g_dpn; i++) fprintf(f, "d %lx %u %s\n", (unsigned long)g_dp[i].at, g_dp[i].len, g_dp[i].tag);
     }
-    fclose(f); rename(CODEF ".new", CODEF);
+    int failed = ferror(f);
+    if (fclose(f) || failed || rename(CODEF ".new", CODEF)) {
+        L("session: ledger not saved"); unlink(CODEF ".new"); return 0;
+    }
+    cp_unsaved = 0;
+    return 1;
 }
 static int cp_used(uint64_t a, uint64_t b) { for (int i = 0; i < g_cpn; i++) if (a < g_cp[i].at + g_cp[i].len + 64 && g_cp[i].at < b + 64) return 1; return 0; }
+// Is the ledger just read (g_cp) this game's? 1 yes, 0 no, -1 can't tell now. By its SESSION; a ledger without one (0.3.8
+// and older, or a game phoned never hooked) by the game itself: a block is filled when it is handed out (cp_alloc), so
+// one that is still empty was handed out in another process.
+static int cp_mine(uint32_t fses, uint32_t ses) {
+    if (fses) return fses == ses;
+    for (int i = 0; i < g_cpn; i++) { uint8_t b[2]; if (dr(g_cp[i].at, b, 2)) return -1; if (!b[0] && !b[1]) return 0; }
+    return g_cpn > 0;
+}
+// Only the two formats emitted by cp_save are valid. A damaged session
+// suffix must never fall back to the older PID-only format.
+static int cp_header(const char *line, int *pid, uint32_t *session) {
+    if (strncmp(line, "pid ", 4)) return 0;
+    const char *p = line + 4;
+    size_t digits = strspn(p, "0123456789");
+    if (!digits || digits > 10) return 0;
+    unsigned long long id = strtoull(p, NULL, 10);
+    if (!id || id > INT32_MAX) return 0;
+    p += digits;
+    uint32_t value = 0;
+    if (*p != '\n') {
+        if (strncmp(p, " session ", 9)) return 0;
+        p += 9;
+        digits = strspn(p, "0123456789abcdefABCDEF");
+        if (!digits || digits > 8 || p[digits] != '\n') return 0;
+        value = (uint32_t)strtoul(p, NULL, 16);
+    }
+    *pid = (int)id;
+    *session = value;
+    return 1;
+}
 static int cp_session(void) {   // the ledger of this game process: 1 = the pool can be used
-    if (g_cppid == g_pid) return g_cpok;
+    if (g_cppid == g_pid) return g_cpok && (!cp_unsaved || cp_save());
     int mod = cp_module(); if (mod < 0) return 0;   // (not loaded yet: asked again)
-    g_cppid = g_pid; g_cpn = 0; g_cpok = 0; memset(g_cpknown, 0, sizeof g_cpknown);
-    if (!mod) { L("code space: the game module's code isn't the known build: none to hand out"); return 0; }
-    g_cpok = 1;
-    char *b = fb_slurp(CODEF, 16384, NULL); int pid = -1;
-    if (b && sscanf(b, "pid %d", &pid) == 1 && pid == (int)g_pid)   // (a phoned taking over: the blocks so far)
+    uint32_t ses = 0, fses = 0; if (mod && game_session(&ses)) return 0;   // (stopped, or still starting: asked again)
+    cp_unsaved = 0;
+    g_cpn = 0; g_cpok = 0; memset(g_cpknown, 0, sizeof g_cpknown);
+    if (!mod) { g_cppid = g_pid; L("code space: the game module's code isn't the known build: none to hand out"); return 0; }
+    // A temporary read error must not discard a live session. Parse both
+    // kinds of records from one snapshot, only after ownership is known.
+    static char snapshot[16385];
+    FILE *file = fopen(CODEF, "r");
+    if (!file && errno != ENOENT) return 0;
+    char *b = NULL; int pid = -1, mine = 0;
+    if (file) {
+        size_t n = fread(snapshot, 1, sizeof snapshot, file);
+        int failed = ferror(file);
+        if (fclose(file) || failed || !n || n == sizeof snapshot || snapshot[n-1] != '\n') return 0;
+        snapshot[n] = 0; b = snapshot;
+        if (memchr(b, 0, n) || !cp_header(b, &pid, &fses)) return 0;
+    }
+    if (b && pid == (int)g_pid) {   // (a phoned taking over: the blocks so far)
         for (char *l = strchr(b, '\n'); l && g_cpn < CP_N; l = strchr(l, '\n')) {
             l++; unsigned long at; unsigned len; char tag[32];
             if (sscanf(l, "%lx %u %31s", &at, &len, tag) != 3 || at < CP_LO || at + len > CP_HI) continue;
             g_cp[g_cpn].at = at; g_cp[g_cpn].len = len; snprintf(g_cp[g_cpn].tag, sizeof g_cp[g_cpn].tag, "%s", tag); g_cpn++;
         }
-    free(b); if (g_cpn) L("code space: %d blocks of this game kept", g_cpn); else cp_save();
+        if ((mine = cp_mine(fses, ses)) < 0) { g_cpn = 0; return 0; }
+        if (!mine && g_cpn) L("code space: %d blocks are from an earlier game that had this one's process number: not used", g_cpn);
+    }
+    if (!mine) {
+        g_cpn = 0;
+        const char *files[] = {HKF, ROF, GMF};
+        for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
+            if (unlink(files[i]) && errno != ENOENT) return 0;
+    }
+    g_cppid = g_pid; g_cpses = ses;
+    dp_load(mine ? b : NULL);
+    if ((!mine || fses != ses) && !cp_save()) {
+        g_cppid = g_dppid = -1;
+        return 0;
+    }
+    g_cpok = 1;
     return 1;
+}
+static void cp_hooked(void) {
+    // Install can finish before the session becomes readable.
+    uint32_t s;
+    if (g_cppid != g_pid || !g_cpok || game_session(&s) || !s || s == g_cpses) return;
+    uint32_t previous = g_cpses;
+    g_cpses = s;
+    if (!cp_save()) g_cpses = previous;
 }
 static int cp_reach(uint64_t near, uint64_t a, uint32_t n) {
     if (!near) return 1;
@@ -2665,7 +2849,8 @@ static int cp_alloc(const char *tag, uint32_t len, uint64_t near, uint64_t *out)
         if (!cp_reach(near, a, len)) return PH_CODE_FAR;
         uint8_t ud[64]; for (int i = 0; i < 64; i += 2) ud[i] = 0x0f, ud[i + 1] = 0x0b;
         for (uint32_t o = 0; o < len; o += 64) if (prw(a + o, ud, len - o < 64 ? len - o : 64, 1)) return PH_CODE_NOPOOL;
-        snprintf(g_cp[g_cpn].tag, sizeof g_cp[g_cpn].tag, "%s", tag); g_cp[g_cpn].at = a; g_cp[g_cpn].len = len; g_cpn++; cp_save();
+        snprintf(g_cp[g_cpn].tag, sizeof g_cp[g_cpn].tag, "%s", tag); g_cp[g_cpn].at = a; g_cp[g_cpn].len = len; g_cpn++;
+        if (!cp_save()) return PH_CODE_NOPOOL;
         L("code space: %u bytes at %#lx for %s", len, (unsigned long)a, tag); *out = a; return PH_CODE_OK;
     }
     return PH_CODE_FULL;
@@ -2974,17 +3159,14 @@ static void nq_tick(double t) {
 // unused, so the game gives us a block of its own heap: operator new (NEWF, load.asm's) called once per game process on
 // a script thread through the always-on hook (NCREQ 4) and a thunk in our code space. Never freed (the game doesn't
 // know it), it lasts the game's run; handed out by tag like code (16-aligned), in the same ledger ("D" / "d" lines).
-static void dp_load(void) {
-    if (g_dppid == g_pid) return;
+static void dp_load(const char *b) {
     g_dppid = g_pid; g_dpn = 0; g_dpbase = 0;
-    char *b = fb_slurp(CODEF, 16384, NULL); int pid = -1;
-    if (b && sscanf(b, "pid %d", &pid) == 1 && pid == (int)g_pid)
-        for (char *l = strchr(b, '\n'); l; l = strchr(l, '\n')) {
-            l++; unsigned long at; unsigned len; char tag[32];
-            if (sscanf(l, "D %lx %u", &at, &len) == 2 && len == DP_SIZE) g_dpbase = at;
-            else if (g_dpn < CP_N && sscanf(l, "d %lx %u %31s", &at, &len, tag) == 3) { g_dp[g_dpn].at = at; g_dp[g_dpn].len = len; snprintf(g_dp[g_dpn].tag, sizeof g_dp[g_dpn].tag, "%s", tag); g_dpn++; }
-        }
-    free(b);
+    if (!b) return;
+    for (const char *l = strchr(b, '\n'); l; l = strchr(l, '\n')) {
+        l++; unsigned long at; unsigned len; char tag[32];
+        if (sscanf(l, "D %lx %u", &at, &len) == 2 && len == DP_SIZE) g_dpbase = at;
+        else if (g_dpn < CP_N && sscanf(l, "d %lx %u %31s", &at, &len, tag) == 3) { g_dp[g_dpn].at = at; g_dp[g_dpn].len = len; snprintf(g_dp[g_dpn].tag, sizeof g_dp[g_dpn].tag, "%s", tag); g_dpn++; }
+    }
     for (int i = 0; i < g_dpn; i++) if (!g_dpbase || g_dp[i].at < g_dpbase || g_dp[i].at + g_dp[i].len > g_dpbase + DP_SIZE) { g_dpn = 0; break; }
 }
 #define PH_CODE_PENDING 0x100   // dp_alloc: the game's heap is being asked (cp_request answers when it has said)
@@ -3013,7 +3195,6 @@ static int dp_alloc(const char *tag, uint32_t len, uint64_t *out) {
     if (g_pid <= 0 || !g_cr3) return PH_CODE_NOGAME;
     if (!len || len > DP_SIZE || !tag[0] || strchr(tag, ' ') || strchr(tag, '\n')) return PH_CODE_BAD;
     if (!cp_session()) return PH_CODE_NOPOOL;
-    dp_load();
     for (int i = 0; i < g_dpn; i++) if (!strcmp(g_dp[i].tag, tag) && len <= g_dp[i].len) { *out = g_dp[i].at; return PH_CODE_OK; }
     if (g_dpn >= CP_N) return PH_CODE_FULL;
     if (!g_dpbase) { int r = dp_heap(&g_dpbase); if (r) return r > 0 ? PH_CODE_PENDING : PH_CODE_NOPOOL; }
@@ -3021,7 +3202,8 @@ static int dp_alloc(const char *tag, uint32_t len, uint64_t *out) {
     a = (a + 15) & ~15ull; if (a + len > g_dpbase + DP_SIZE) return PH_CODE_FULL;
     static uint8_t z[DP_SIZE]; if (dw(a, z, len)) return PH_CODE_NOPOOL;   // (zeroed: operator new's memory isn't)
     snprintf(g_dp[g_dpn].tag, sizeof g_dp[g_dpn].tag, "%s", tag); g_dp[g_dpn].at = a; g_dp[g_dpn].len = len; g_dpn++;
-    cp_save(); L("data space: %u bytes at %#lx for %s", len, (unsigned long)a, tag); *out = a; return PH_CODE_OK;
+    if (!cp_save()) return PH_CODE_NOPOOL;
+    L("data space: %u bytes at %#lx for %s", len, (unsigned long)a, tag); *out = a; return PH_CODE_OK;
 }
 // ---- GPU memory of our own (moving pictures, live_start) ----
 // Once per game process, on a script thread (NCREQ 4) through two thunks in our code space: 512 KB of the game's direct
@@ -3029,7 +3211,6 @@ static int dp_alloc(const char *tag, uint32_t len, uint64_t *out) {
 // the game's run), and one entry of the game's texture record pool (0xE7BEC30), taken under the pool's own lock as the
 // game does (0x1082613). Kept in phoned/gpumem for the game process, so a newer phoned takes them over.
 #define GM_SIZE 0x80000
-#define GMF PDIR "/gpumem"
 static struct { int pid; uint64_t va, entry[LIVE_MAX]; } g_gm;   // entry k: ring k's record
 static const uint8_t GM_ALLOC[] = {   // a[0] len, a[1] align, a[2] type, a[3] prot, a[4] near -> a[5] phys, a[6] va, a[7] alloc rc, a[8] map rc
     0x53,0x41,0x54,0x41,0x55,0x48,0x89,0xfb,0x4c,0x8b,0x27,0xb8,0x00,0x6a,0x36,0x09,0xff,0xd0,0x31,0xff,0x48,0x89,0xc6,0x49,0x8b,0x14,0x24,
@@ -3077,7 +3258,7 @@ static void gm_save(void) {   // "pid va entry0 entry1 ..."
 }
 static void gm_entry_lost(int k) { if (g_gm.entry[k]) { L("gpu memory: record %lx given up (the game rebuilt the texture)", (unsigned long)g_gm.entry[k]); g_gm.entry[k] = 0; gm_save(); } }
 static int gm_prepare(int k) {   // our 512 KB and record k, for this game process: 0 ready, 1 in progress
-    if (g_pid <= 0 || !g_cr3) return -1;
+    if (g_pid <= 0 || !g_cr3 || !cp_session()) return -1;
     if (g_gm.pid != (int)g_pid) {
         memset(&g_gm, 0, sizeof g_gm); g_gm.pid = (int)g_pid;
         char *b = fb_slurp(GMF, 256, NULL); int pid = -1; unsigned long x = 0, y[LIVE_MAX] = {0};
@@ -3086,7 +3267,6 @@ static int gm_prepare(int k) {   // our 512 KB and record k, for this game proce
             L("gpu memory: %lx and records %lx %lx %lx %lx from before", x, y[0], y[1], y[2], y[3]); }
         free(b);
     }
-    if (!cp_session()) return -1;
     uint64_t a[16], ret = 0; int rc;
     if (!g_gm.va) {
         uint64_t fn = g_warm.fn ? g_warm.fn : gm_thunk("fb.gpumem", GM_ALLOC, sizeof GM_ALLOC); if (!fn) return -1;
@@ -3152,7 +3332,6 @@ static int cp_write(const char *tag, uint32_t off, const uint8_t *nw, const uint
 #define RO1_HI 0xa2c8ec0ull
 #define RO2_LO 0xa2cc000ull
 #define RO2_HI 0xa7f0000ull
-#define ROF PDIR "/rodata"
 #define RO_N 64
 static struct { char tag[32]; uint64_t at; uint32_t n; uint8_t orig[PH_RODATA_MAX]; } g_ro[RO_N];
 static int g_ron; static pid_t g_ropid = -1;
@@ -3212,7 +3391,6 @@ static int ro_write(const char *tag, uint64_t a, const uint8_t *nw, const uint8_
 // ledger: a phoned taking over keeps it); writing the original bytes back ends it.
 #define TX_LO 0x400000ull
 #define TX_HI 0x93692dcull
-#define HKF PDIR "/hooks"
 #define HK_N 64
 static struct { char tag[32]; uint64_t at; uint32_t n; uint8_t orig[PH_HOOKW_MAX]; } g_hk[HK_N];
 static int g_hkn; static pid_t g_hkpid = -1;
@@ -3224,7 +3402,8 @@ static void hk_save(void) {
 }
 static void hk_load(void) {
     if (g_hkpid == g_pid) return;
-    g_hkpid = g_pid; g_hkn = 0;
+    g_hkn = 0; if (!cp_session()) return;   // (sym_check asks early: whose the file is isn't settled yet)
+    g_hkpid = g_pid;
     char *b = fb_slurp(HKF, 16384, NULL); int pid = -1;
     if (b && sscanf(b, "pid %d", &pid) == 1 && pid == (int)g_pid)
         for (char *l = strchr(b, '\n'); l && g_hkn < HK_N; l = strchr(l, '\n')) {
@@ -3307,10 +3486,19 @@ static void cp_request(const struct ph_code *q, ssize_t qn, const struct sockadd
     m.h.type = PH_CODEACK; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = q->h.token; memcpy(m.h.slug, q->h.slug, sizeof m.h.slug); memcpy(m.tag, tag, sizeof tag);
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
 }
+static void dp_reset_pending(void) {
+    g_dpwn = 0;
+    g_dpcall = 0;
+    g_dpfail = 0;
+}
 static void dp_tick(void) {   // PH_DATA requests waiting for the game's heap: answered once it has (or hasn't)
     if (g_dpcall) {
         if (nq_own_peek(g_dpcall) == NQ_PENDING) return;
-        uint64_t b = 0; if (!dp_heap(&b) && g_dppid == g_pid && !g_dpbase) { g_dpbase = b; cp_save(); }   // (kept with nobody waiting)
+        uint64_t b = 0;
+        if (!dp_heap(&b) && g_dppid == g_pid && !g_dpbase) {
+            g_dpbase = b;
+            if (!cp_save()) return; // Retry via cp_session before reuse.
+        }
     }
     if (!g_dpwn) return;
     int n = g_dpwn; g_dpwn = 0;
@@ -3460,7 +3648,17 @@ static void apps_timeout(double t) {
     else app_drop(k,"no heartbeat");
 }
 
+#include "album_wire.h"
+static double album_expiry;
+static void album_cleanup(void){
+    unlink(SUN_FRAME);
+    unlink(SUN_FRAME ".tmp");
+    unlink(SUN_FRAME ".reading");
+    album_expiry=0;
+}
+static void album_export(const struct album_query *q);
 static void net_poll(double t) {
+    if(album_expiry && t>=album_expiry)album_cleanup();
     union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_commit tick; struct ph_int i; struct ph_text x; struct ph_code c; struct ph_codew w; struct ph_rodataw ro; struct ph_hookw hw; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
     struct sockaddr_in from; socklen_t fl;
     for (int guard = 0; guard < 64; guard++) {
@@ -3560,6 +3758,15 @@ static void net_poll(double t) {
             continue;
         }
         if (!a || a->token != m.h.token) { reply(NULL, &from, PH_RESET, m.h.slug, m.h.token); continue; }
+        if (m.h.type == SUN_ALBUM) {
+            struct album_query q;
+            if (n == sizeof q && m.h.len == sizeof q && a->ready &&
+                from.sin_addr.s_addr == htonl(0x7f000001) && endpoint356(a,&from) && !strcmp(a->slug,CLIENT353)) {
+                memcpy(&q,&m,sizeof q);
+                album_export(&q);
+            }
+            continue;
+        }
         a->heard = t; a->addr = from;
         switch (m.h.type) {
         case PH_SCR:
@@ -3594,6 +3801,15 @@ static void send_event(struct app *a, int ev) {
     m.h.type = PH_EVENT; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = a->token; strncpy(m.h.slug, a->slug, sizeof m.h.slug - 1); m.ev = (uint8_t)ev;
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)&a->addr, sizeof a->addr);
     if (ev < 0xE0) lag_sent();
+    int index=ev & ~PH_EV_LEFT;
+    if(ev>=0 && ev<0xe0 && index<a->nev && a->ev[index]==0x4bcd2941u &&
+       g_active>=0 && a==&A[g_active] && a->shown && g_inapp &&
+       !strcmp(a->slug,"garagename") && !g_iv[2] && !preview350){
+        glass_press.pid=g_pid;
+        glass_press.token=a->token;
+        glass_press.code=(ev & PH_EV_LEFT)?151:152;
+        glass_press.start=phone_now();
+    }
 }
 // an app's screen on the phone or not: in it (opened, not left for the home screen or another app) with the game's phone
 // ready. A change goes to the app as PH_EV_SHOWN / PH_EV_HIDDEN (and ph_ack.shown, for a lost event). A new registration
@@ -3890,7 +4106,7 @@ static struct {
     double start, last;
     double hold, resumed;
     uint32_t hold_token;
-    int seen, used;
+    int seen, used, held_gap;
 } world358;
 static int moving358, gap372, startup_gap400;
 
@@ -4003,7 +4219,13 @@ static void enter358(double t,struct app *a,int sample,int reset){
     // Only the first short activity hold while the phone is starting.
     // Unknown intervals, real world stops and app/session changes fail closed.
     if(world358.hold){
-        if(reset || gap372 || stopped283 || !live() || !g_nclive_on ||
+        // The first short, verified sample gap may arrive just AFTER the
+        // startup hold began. Keep the original deadline and require a fresh
+        // post-resume observation. A second gap invalidates the hold.
+        int first_gap=gap372 && startup_gap400 && !world358.held_gap &&
+            !world358.resumed && !world358.seen && !shown && !g_inapp &&
+            a && !a->shown && sample==1 && t>=g_nclive && t-g_nclive<5;
+        if(reset || (gap372 && !first_gap) || stopped283 || !live() || !g_nclive_on ||
            !a || !a->ready || a->stale || a->token!=world358.hold_token ||
            sample<0 || t<settle_until284 || t<world358.hold ||
            t<world358.last || t-world358.last>1.5 ||
@@ -4012,6 +4234,10 @@ static void enter358(double t,struct app *a,int sample,int reset){
             world358.hold=0;
             world358.ped=0;
         }else{
+            if(first_gap){
+                world358.held_gap=1;
+                L("StartupABC retained one fresh startup gap");
+            }
             if(!sample && !paused332() && moving358 && !world358.resumed){
                 world358.resumed=t;
                 L("MG394 startup resumed hold_ms=%.0f",(t-world358.hold)*1000);
@@ -4029,6 +4255,7 @@ static void enter358(double t,struct app *a,int sample,int reset){
        t>=settle_until284 && world358.ped && t>=world358.last &&
        t-world358.last<=1.5 && world358.last>world358.start){
         world358.hold=t;
+        world358.held_gap=!!gap372;
         world358.hold_token=a->token;
         world358.used=1;
         L("MG394 startup hold world_ms=%.0f",(world358.last-world358.start)*1000);
@@ -4328,11 +4555,28 @@ static void fpage_tick(double t) {   // two writes: FPAGE_NONE, then (once that 
     g_ftime = -1; g_fphase = 0; set_int(9, g_vpage); L("focus page %d (%s)", g_vpage, A[g_active].slug);
 }
 static void vpage_reset(void) { g_vpage = g_vtab = 0; vpage_force(); }   // an app opens on page 0
+// A screen load can be observed before the launch event in the same poll.
+static int loaded_home;
+static void native_grid_focus(const uint32_t e4[4]);
+static int own_home_focus(void){
+    if(g_active<0 || !g_inapp || g_hold4[2]!=g_lastgrid)return 0;
+    const struct app *a=&A[g_active];
+    return a->used && a->ready && a->shown && !a->stale &&
+        !strcmp(a->slug,CLIENT353) && a->id==g_lastgrid;
+}
+static void confirm_home_launch(int quote,const uint32_t *e){
+    if((!g_held && !loaded_home) || quote || e[1]!=0xb841988cu || e[2]!=0xe15de0a1u || e[3]!=0 ||
+       !own_home_focus())return;
+    g_held=0;
+    native_grid_focus(g_hold4);
+    shown_tick();
+    if(loaded_home)g_inapp=1;
+    L("Sunshine Home relaunch confirmed");
+}
 static void focus_loaded(void) {   // a screen or page just loaded: we are in an app; a held grid focus was the bounce
     if (g_held) { g_held = 0; L("grid focus %08x during a page load (%.0f ms after it): ignored", g_hold4[2], (phone_now() - g_holdt) * 1000); }
     g_inapp = 1;
 }
-static void native_grid_focus(const uint32_t e4[4]);
 static void focus_tick(double t) {  // a held grid focus with no load after it: the home screen is really up
     if (g_held && t - g_holdt > g_holdfor) { g_held = 0; native_grid_focus(g_hold4); }
 }
@@ -4617,6 +4861,9 @@ static void review258(const uint32_t *e,int source) {
         paused288=refocused288=resumed288=0;
         settle284=held283=0; last283=now;
         verify330=0;retain324=0;reset301=0;phase=1; start=now; deadline=now+3; set_int(2,159);
+        // Flush the confirmed quote before the next queued Home event.
+        // Never paint Checking vehicle on focus alone.
+        values_sync(1);
         activity326(now,1);
         options327(now,1,0);
         L("MG276 checking choice=%d",choice);
@@ -4950,9 +5197,12 @@ static int mg257_source(const uint32_t *e, int marker) {
         route149.choice==choice && A[owner].iv[4]==1 && g_lastgrid==0xbb08193cu;
 }
 
+#include "quote_preview.h"
+static struct quote_hint hint361;
 static int paired361, owner361, pid361;
 static uint32_t token361, icon361[4];
 static void invalidate320(void){
+    loaded_home=0;
     paired361=0;
     lost258=1;
     g_held=g_cardown=g_fphase=0;g_ftime=-1;
@@ -4967,11 +5217,15 @@ static void on_event(uint32_t e4[4]) {
     // it hides the client before it can leave camera mode or change vehicles.
 
     int k361=g_active;
+    if(e4[1]==0xb841988cu && e4[2]==0xf17981d3u)
+        L("Sunshine widget grid=%08x index=%u home=%d inapp=%d held=%d shown=%d focus=%d",
+          g_lastgrid,e4[3],g_homeup,g_inapp,g_held,k361>=0 && A[k361].shown,g_focus);
     if(k361<0 || k361!=owner361 || pid361!=g_pid ||
        A[k361].token!=token361 || !g_inapp)paired361=0;
     if(e4[1]==EV_FOCUS){
         if(paired361==1 && e4[2]==0xbb08193cu && e4[3]==2){
             memcpy(icon361,e4,sizeof icon361);
+            hint361=(struct quote_hint){0};
             paired361=2;
             L("MG361 quote row retained");
             return;
@@ -5009,6 +5263,8 @@ static void on_event(uint32_t e4[4]) {
         paired361=0;
 
     int quote257=mg257_source(e4,marker257);
+    confirm_home_launch(quote257,e4);
+    if(e4[1]==EV_FOCUS || e4[1]==0xb841988cu || marker257)loaded_home=0;
     if(marker257){review258(e4,0);return;}
     if(e4[1]==0xb841988cu && e4[2]==0xe15de0a1u)
         L("MG257 launch source=%d arg=%u",quote257,e4[3]);
@@ -5069,9 +5325,14 @@ review258(e4,quote257);
         g_inapp = 1; vpage_set(e4[1] == TAB_R1 ? (c + 1) % t : (c + t - 1) % t, e4[1] == TAB_R1 ? "R1" : "L1"); return; }
     // a list row's Cross / focus (ui.list_view: fixed hashes, never a grid focus)
     if (rows_event(e4)) { if (g_held) { g_held = 0; L("grid focus %08x before a list row's event: ignored", g_hold4[2]); } g_inapp = 1; return; }
+    // The native Camera icon and the app camera row share an event hash.
+    // Keep native grid focus in the normal grid path, including route tracking.
+    int native_camera=e4[1]==EV_FOCUS && e4[2]==0x25584db6u && e4[3]==4 &&
+        !g_inapp && g_active>=0 && !A[g_active].shown && !strcmp(A[g_active].slug,CLIENT353);
+    if(native_camera)L("Sunshine native Camera grid focus index=4 home=%d",g_homeup);
     // an app's own focus event (ui uiFocusedScriptEventBehavior, e.g. FruitBasket's rows) comes as EV_FOCUS too, its hash
     // where a grid focus has the app id: the active app's, not the grid's
-    if (e4[1] == EV_FOCUS && g_active >= 0) for (int i = 0; i < A[g_active].nev; i++) if (e4[2] == A[g_active].ev[i]) {
+    if (!native_camera && e4[1] == EV_FOCUS && g_active >= 0) for (int i = 0; i < A[g_active].nev; i++) if (e4[2] == A[g_active].ev[i]) {
         if (g_held) { g_held = 0; L("grid focus %08x before an app's focus event: ignored", g_hold4[2]); }
         g_inapp = 1; L("focus: %s event %d", A[g_active].slug, i); send_event(&A[g_active], i); return; }
     if (e4[1] == EV_FOCUS) {
@@ -5323,6 +5584,7 @@ static void guard_tick(double t) {
 
 #include "fbnotify.h"
 static void notify(const char *msg) { fb_notify_send(msg); L("notified: %s", msg); }
+#define SUNSHINE_LABEL "SunshineGarage v1.1.0-rc.1"
 static void apps_launch(double t) {
     struct launch *l = launch_get(CLIENT353);
     struct app *a = app_find(CLIENT353);
@@ -5336,7 +5598,7 @@ static void apps_launch(double t) {
     if (!l->stopped && l->tries == LAUNCH_TRIES && t-l->last >= LAUNCH_GAP &&
         warned != l->last) {
         warned = l->last;
-        notify("SunshineGarage v1.0.0: Client not registered. Check loader 9021");
+        notify(SUNSHINE_LABEL ": Client not registered. Check loader 9021");
     }
     if (l->stopped || l->tries >= LAUNCH_TRIES || (l->tries && t-l->last < LAUNCH_GAP)) return;
     l->last = t;
@@ -5346,9 +5608,9 @@ static void apps_launch(double t) {
     L("MG394 embedded client attempt=%d result=%d", l->tries, r);
     if (r == -2) {
         l->stopped = 1;
-        notify("SunshineGarage v1.0.0: Invalid embedded client");
+        notify(SUNSHINE_LABEL ": Invalid embedded client");
     } else if (r && (l->tries == 1 || l->tries == LAUNCH_TRIES)) {
-        notify("SunshineGarage v1.0.0: Check ELF loader 9021");
+        notify(SUNSHINE_LABEL ": Check ELF loader 9021");
     }
 }
 #ifndef PHONED_VERSION
@@ -5372,6 +5634,7 @@ static void prof_report(double t) {
     memset(g_pmax, 0, sizeof g_pmax); passes = 0; tl = t;
 }
 #include "owntex.c"
+#include "album_host.h"
 
 extern int sceKernelSetProcessName(const char *name);
 
@@ -5383,13 +5646,14 @@ int main(void) {
       a.sin_addr.s_addr = htonl(0x7f000001);
       if (g_sock < 0 || bind(g_sock,(struct sockaddr *)&a,sizeof a)) {
           if (g_sock >= 0) close(g_sock);
-          fb_notify_send("SunshineGarage v1.0.0: Port busy or service already running");
+          fb_notify_send(SUNSHINE_LABEL ": Port busy or service already running");
           return 1;
       }
     }
-    if (!dirs353()) { fb_notify_send("SunshineGarage v1.0.0: Check data folders"); close(g_sock); return 1; }
+    if (!dirs353()) { fb_notify_send(SUNSHINE_LABEL ": Check data folders"); close(g_sock); return 1; }
     struct stat ls; g_logsync = !stat(PDIR "/logsync", &ls);
     int logloads = !stat(PDIR "/logloads", &ls); uint32_t li = 0xffffffffu; int samples = 8;
+    album_cleanup();
     log_open(); unlink(PDIR "/stop");
     // Cosmetic only. Keep the loader filename and existing ownership checks.
     int name_rc = sceKernelSetProcessName("SunshineHost.elf");
@@ -5437,11 +5701,11 @@ int main(void) {
             struct app *mg = app_find(CLIENT353);
             if (g_guard || (mg && mg->ready && mg->build == SCREEN353 && g_pid > 0)) {
                 ready = 1;
-                notify(g_guard ? "SunshineGarage v1.0.0: Restart PS5 after the crash" :
-                    "SunshineGarage v1.0.0 is ready");
+                notify(g_guard ? SUNSHINE_LABEL ": Restart PS5 after the crash" :
+                    SUNSHINE_LABEL " is ready");
             } else if (!ready && mg && mg->ready && g_pid <= 0) {
                 ready = 2;
-                notify("SunshineGarage v1.0.0 - Waiting for GTA VI");
+                notify(SUNSHINE_LABEL " - Waiting for GTA VI");
             }
         }
         if (t - towner > 1.0) { FILE *fm = fopen(PDIR "/flipms", "r"); double v = 0; if (fm) { if (fscanf(fm, "%lf", &v) != 1) v = 0; fclose(fm); }
@@ -5482,6 +5746,7 @@ int main(void) {
         }
         if (t - tseen > (state == 2 ? 1.0 : 0.02)) {
             tseen = t; pid_t p = find_gta();
+            if (p > 0 && p == g_pid && state == 2 && !g_cpses && !paused332()) cp_hooked();
             if (p != g_pid) {
                 if (g_pid > 0) { L("game %d gone", (int)g_pid); if (g_twatch) g_twatch = time(NULL) + 10; }   // a crash's dump can come later
                 events320=(struct cursor320){0};
@@ -5492,6 +5757,12 @@ int main(void) {
                 owned_drop_all("the game changed");
 #endif
                 li = 0xffffffffu; samples = 8;
+                // Do not carry RAM caches across a game exit, even if the next PID repeats.
+                g_cppid = g_dppid = g_hkpid = g_ropid = -1;
+                g_cpok = g_cpn = g_dpn = g_hkn = g_ron = 0;
+                dp_reset_pending();
+                cp_unsaved = 0; g_cpses = 0; g_dpbase = 0;
+                memset(&g_gm, 0, sizeof g_gm);
                 g_options = g_options_tried = 0; g_pid = p; state = 0; reset358(); g_play_on = g_nclive_on = 0; g_mstate = g_mreg = g_gstate = 0; memset(g_ust, 0, sizeof g_ust);
                 g_warm.fn = 0; g_warm.call = 0; g_warm.retry = 0; nq_game_gone(); rows_game_reset();
                 live_forget();
@@ -5526,7 +5797,7 @@ int main(void) {
         if (g_pid < 0) continue;
         if (state == 0) {
             int r = install();
-            if (r == 0) { state = 1;
+            if (r == 0) { state = 1; cp_hooked();
                 uint32_t first320=0;
                 int ok320=!dr(EIDX,&first320,4);
                 events320=(struct cursor320){.pos=first320,.valid=ok320};
@@ -5585,6 +5856,7 @@ int main(void) {
                     hits[i]=h;continue;
                 }
                 if (g_icon_edit && i < NFILES && !strcmp(FILES[i].name, "app_tile") && h > hits[i]) ot_tile_loaded(g_icon_edit > 0);
+                if (i==NFILES && g_held && own_home_focus()) loaded_home=1;
                 if ((pg && g_armed > 0) || i == NFILES) { focus_loaded(); g_onpage = pg ? g_armed : 0; }
                 if (g_active >= 0 && i == NFILES && A[g_active].single) vpage_force();   // its screen is up: the page value again
                 if (g_active >= 0 && ((pg && g_armed > 0) || i == NFILES)) send_event(&A[g_active], PH_EV_PAGE + (pg ? g_armed : 0));   // the app: page n is on screen
@@ -5627,6 +5899,7 @@ int main(void) {
             }
             if(lost258)invalidate320();
         }
+        loaded_home=0;
         PROF(8); focus_tick(t); fpage_tick(t);
         if (!g_options_tried && g_active >= 0 && A[g_active].live_options) {
             g_options_tried = 1;
@@ -5644,7 +5917,7 @@ int main(void) {
         int early350=g_iset[2] && !g_iv[2] && mg149.running &&
             !route149.launched && !route149.served && g_lastgrid==0xbb08193cu &&
             g_phoneseen && mg149_current() && A[g_active].iv[4]==1;
-        // Capture the verified route before mere row focus can prime the artwork.
+        // Keep the confirmed route independent of the short visual hint.
         // The observer can outlive a quote and stay running on return to Sunshine.
         const int routePreview=early350;
         // Check the route after review has reconciled client writes.
@@ -5655,24 +5928,36 @@ int main(void) {
                 mg149.running,route149.served,g_armed,g_iv[2],route149.choice);
             tile349(0);
         }
-        // Only prime the Home artwork. The real route still requires the marker.
+        // A neutral-to-Cross edge buys the renderer one input frame.
+        // Never start the quote or change the real slot from a pad sample.
+        int hint_choice=0;
+        uint32_t buttons=0;
         if(paired361==2){
             int k=g_active;
             if(k<0 || k!=owner361 || pid361!=g_pid || A[k].token!=token361 ||
                !A[k].used || !g_inapp)
                 paired361=0;
-            else if(g_phoneseen && A[k].shown && A[k].ready && !A[k].stale && A[k].iv[1]==1 && A[k].iv[4]==1 &&
-                    mg149_choice(A[k].iv[0]) && !route149.choice &&
-                    g_iset[2] && !g_iv[2])
-                early350=1;
+            else if(g_phoneseen && A[k].shown && A[k].ready && !A[k].stale &&
+                    A[k].iv[1]==1 && A[k].iv[4]==1 && mg149_choice(A[k].iv[0]) &&
+                    !manual_quote(A[k].iv[0]) && !route149.choice && g_iset[2] &&
+                    !g_iv[2] && !lost258 && g_build_known && live() && !paused332() &&
+                    !dr(PG_PAD,&buttons,4))
+                hint_choice=A[k].iv[0];
         }
-
+        double hint_now=phone_now();
+        struct quote_hint previous_hint=hint361;
+        int cross_hint=quote_hint_tick(&hint361,hint_choice,buttons,hint_now);
+        if(previous_hint.until && !cross_hint)
+            L("MG350 hint end ms=%.1f slot=%d paired=%d eligible=%d keys=%04x released=%d",
+              (hint_now-previous_hint.started)*1000,g_iv[2],paired361,hint_choice,
+              (unsigned)(buttons&0xffffu),previous_hint.neutral);
+        early350 |= cross_hint;
         if(preview350!=early350){
             preview350=early350;
             g_isent[2]=0;
             L("MG350 preview=%d slot=%d choice=%d",preview350,g_iv[2],route149.choice);
         }
-        values_sync(routePreview);
+        values_sync(routePreview || cross_hint);
         if (g_active >= 0 && A[g_active].flip) commit_flip(&A[g_active], phone_now());
         PROF(10); prof_report(t);
     }
@@ -5687,6 +5972,7 @@ int main(void) {
 #endif
     for (int k = 0; k < NAPPS; k++) if (A[k].used) { reply(&A[k], &A[k].addr, PH_RESET, A[k].slug, A[k].token); pics_release(&A[k]); }
     if (g_pid > 0 && state >= 1 && state != 4) uninstall();
+    album_cleanup();
     mg149_end("host-stop"); L("---- phoned stop"); log_close();
     return 0;
 }
