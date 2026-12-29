@@ -2,7 +2,7 @@
 
 For a release build, check out its matching tag. Run the commands below from the repository root in a POSIX shell with Docker configured for Linux containers. Creating the toolchain image requires internet access.
 
-Use an authorized local copy of `data_concat.rpf` from **PPSA38500, build 01.002.001**. The archive is not included. Replace the example path with its absolute path on your machine.
+Use an authorized local copy of `data_concat.rpf` from **PPSA38500, build 01.002.001**. The same build input is required for the experimental `01.003.001` profile. The build produces a single ELF for both game versions. The archive is not included. Replace the example path with its absolute path on your machine.
 
 ```sh
 set -eu

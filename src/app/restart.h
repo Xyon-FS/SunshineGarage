@@ -37,9 +37,10 @@ static int scanner_note(int pid,uint64_t base,const void *pages,int save,const c
     if(fclose(f)||!ok||rename(tmp,path)){unlink(tmp);return 0;}
     return 1;
 }
-static int valid_filters(const uint32_t pages[11][64]){
+static int valid_prefix(const uint32_t pages[11][64],int count){
     const uint32_t slots[]={S0_SLOT,S1_SLOT,S2_SLOT,STORAGE_SLOT,STORAGE_SLOT,GARAGE_SLOT,CONTAINER_SLOT,PROPERTY_SLOT,DOMINATORBUGGY_SLOT,STANIER55_SLOT};
     for(int i=0;i<10;i++)for(int j=0;j<64;j++){
+        if(i>=count){if(pages[i][j])return 0;continue;}
         if(j==40){if(pages[i][j]>1024)return 0;continue;}
         uint32_t value=0;
         if(j>=16 && j<32 && (j<25 || j>28))value=j==17?slots[i]:UINT32_MAX;
@@ -47,4 +48,7 @@ static int valid_filters(const uint32_t pages[11][64]){
     }
     for(int j=0;j<64;j++)if((j<16||j>=32) && pages[10][j])return 0;
     return 1;
+}
+static int valid_filters(const uint32_t pages[11][64]){
+    return valid_prefix(pages,10);
 }

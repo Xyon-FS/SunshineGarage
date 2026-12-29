@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "phone.h"
+#include "sg_profile.h"
 #include "proto.h"
 #include "app_gen.h"
 #include "sha256.h"
@@ -70,6 +71,7 @@ static struct request {
     unsigned index_reads309,last_reads309;
     int compare,comparison,fast,target_calls,index_mismatch,skipped312;
     int pid,epoch,query,err,completed,recovered,touched,retryable;
+    int cold_verified;
     uint64_t previous,base;
     char phase[40],index_error[64];
     struct row rows[10];
@@ -109,7 +111,7 @@ static struct record selected;
 enum { LOADING_SLOT=273 };
 static double splash_deadline;
 #define COVER_MIN 0.75
-static double opened_at;
+static double opened_at,opened_wall;
 static int cover_focused, pending_camera361;
 static void publish_cover(void){
     // Separate visual states force a new value through both SDK caches.
@@ -127,6 +129,7 @@ static void start_splash(void){
     staged_card=staged_slot=0;
     invalidate();
     opened_at=phone_now();
+    opened_wall=(phone_now)();
     cover_focused=0;
     splash_deadline=opened_at+1.00; // fallback if no selector focus is delivered
     publish_cover();
@@ -156,6 +159,9 @@ static int ready(struct request *r){
 }
 // Worker only. Reuse requires exact verified workspace contents.
 static uint32_t expected[11][64];
+// Worker-only. A partially initialized first visit never becomes a saved
+// workspace. Reuse requires the exact same bytes, allocation and process.
+static struct { int pid,count; uint64_t base; } cold_prefix;
 #include "restart.h"
 static int block(struct request *r,const char *tag,uint64_t *at,unsigned length){
     if(!ready(r))return 0;
@@ -192,6 +198,9 @@ static int block(struct request *r,const char *tag,uint64_t *at,unsigned length)
     }
     if(r->previous){
         if(memcmp(expected,pages,sizeof pages)){r->why="SDK area changed";return 0;}
+    }else if(occupied && cold_prefix.pid==r->pid && cold_prefix.base==*at &&
+             !memcmp(expected,pages,sizeof pages) && valid_prefix(pages,cold_prefix.count)){
+        r->recovered=1;
     }else if(occupied){
         if(!valid_filters(pages)){r->why="Area mismatch - restart GTA";return 0;}
         const char *reason=NULL;
@@ -199,6 +208,7 @@ static int block(struct request *r,const char *tag,uint64_t *at,unsigned length)
         // A restart reuses the filters but still populates a new vehicle list.
         r->recovered=1;
     }
+    if(!occupied || r->previous)cold_prefix.pid=0;
     memcpy(expected,pages,sizeof pages);
     return 1;
 }
@@ -245,9 +255,11 @@ static int scan(struct request *r,struct row *x){
     }
     if(!ready(r))return 0;
     // The filter is immutable. On refresh clear only the count in this app's SDK block.
+    // Keep an untouched verified prefix across repeated early cancellations.
+    cold_prefix.pid=0;
     r->touched=1;
     uint32_t zero_count=0;
-    int rc=(r->previous || r->recovered)?phone_game_write(x->source+160,&zero_count,4):
+    int rc=(r->previous || (r->recovered && w[16]))?phone_game_write(x->source+160,&zero_count,4):
                        phone_game_write(x->source+64,filter,sizeof filter);
     if(rc!=PHONE_GAME_OK || !same_game(r->pid) || phone_game_read(x->source,w,256)!=PHONE_GAME_OK ||
        memcmp(filter,w+16,64)){r->why="Filter unverified";return 0;}
@@ -395,16 +407,26 @@ static void finish_list(struct request *r){
 }
 // This records only a checked workspace, never an incomplete vehicle list.
 static void interrupted(struct request *r){
-    if(!r->touched || r->why || r->err || !(r->previous || r->recovered) ||
-       (phone_shown()==1 && !phone_job_cancelled()) || verify(r->pid) ||
-       !valid_filters(expected))return;
+    if(!r->touched || !r->base || r->why || r->err ||
+       (phone_shown()==1 && !phone_job_cancelled()) || verify(r->pid))return;
+    int count=10;
+    if(!r->previous)while(count && !expected[count-1][16])count--;
+    if(!count || !valid_prefix(expected,count))return;
     uint32_t page_data[64];
     for(unsigned i=0;i<11;i++){
         if(!same_game(r->pid) ||
            phone_game_read(r->base+256*i,page_data,sizeof page_data)!=PHONE_GAME_OK ||
            memcmp(page_data,expected[i],sizeof page_data))return;
     }
-    if(!same_game(r->pid) || !scanner_note(r->pid,r->base,expected,1,NULL))return;
+    if(!same_game(r->pid))return;
+    if(count<10){
+        cold_prefix.pid=r->pid;cold_prefix.base=r->base;cold_prefix.count=count;
+    }else if(!scanner_note(r->pid,r->base,expected,1,NULL))return;
+    if(!r->previous){
+        r->cold_verified=1;
+        phone_log("Sunshine cold cancellation verified filters=%d",count);
+        return;
+    }
     r->retryable=1;
     r->why="Read paused - press Triangle";
 }
@@ -907,6 +929,13 @@ static void done(void *result,int status,void *arg) {
     struct request *r=arg;
     running=0;
     if(r->manual359)phone_int(INT_ADVANCE,0);
+    if(r->cold_verified && r->epoch!=epoch && !visible && same_game(r->pid)){
+        attempted=armed=0;
+        auto_search=1;
+        search_due=phone_now()+ENTRY_STABLE;
+        phone_log("Sunshine restart cold scan on visible entry");
+        return;
+    }
     if(r->retryable && same_game(r->pid)){
         invalidate();
         if(r->previous && visible){
@@ -1275,7 +1304,7 @@ static void done386(void *result,int status,void *arg){
 static void request386(int pid){
     const uint32_t (*models)[2]=models390;
     const char *version=phone_game_version();
-    if(!version || strcmp(version,"01.002.001")){pending386=0;return;}
+    if(!sg_candidate(sg_profile_for(version)) || phone_game_supported()!=1){pending386=0;return;}
     if(mg_time()<retry386 || busy386)return;
     pending386=0;
     for(unsigned i=0;i<sizeof models390/sizeof *models;i++){
@@ -1289,7 +1318,7 @@ static void request386(int pid){
     }
 }
 /* Stage 10: waiting or empty. 11..13: number of real rows plus ten. */
-static double opened386;
+static double opened386,stats_wall;
 static int drawn386;
 static void history386(void){
     if(!tab386 || !visible || !tracking || !same_game(job.pid) || mg_paused() ||
@@ -1320,7 +1349,7 @@ static void history386(void){
         phone_text(slots[n++],titles[i]);phone_text(slots[n++],read386.lines[i]);
     }
     phone_int(INT_ADVANCE,10+n/2);
-    phone_log("MG394 stats render gen=%u item=%08x rows=%d tab_ms=%.0f",generation386,selected.item,n/2,(mg_time()-opened386)*1000);
+    phone_log("MG394 stats render gen=%u item=%08x rows=%d tab_ms=%.0f wall_ms=%.0f",generation386,selected.item,n/2,(mg_time()-opened386)*1000,((phone_now)()-stats_wall)*1000);
     while(n<6)phone_text(slots[n++]," ");
 }
 static void toggle386(void){
@@ -1330,6 +1359,7 @@ static void toggle386(void){
     if(!tab386){describe368();return;}
     if(can_read390())recall390(pending386);
     opened386=mg_time();drawn386=-2;
+    stats_wall=(phone_now)();
     phone_log("MG394 stats tab gen=%u item=%08x ms=%u",generation386,selected.item,(unsigned)(opened386*1000));
     history386();
 }
@@ -1431,16 +1461,49 @@ static void idle_neighbors(void){
     }
     if(count>1)warm_neighbors(keys,count);
 }
+// A short hold may outlast a directional press. Never defer a confirmation,
+// and discard the direction on any intervening UI event or session change.
+static struct {
+    int ev,pid,epoch,page,details;
+    unsigned pause,revision;
+} pending_arrow;
+#ifdef IDS_TEST
+int test_pending_arrow(void){return pending_arrow.ev;}
+#endif
+static int arrow_view(void){
+    double elapsed=(phone_now)()-hold_start334; // wall clock, including the hold
+    return elapsed>=0 && elapsed<=0.85 && visible && tracking && !running &&
+        !restored && !restoring && !restore_confirm && !splash_deadline &&
+        !partial && !camera_active() && !camera_completed() && !album_mode &&
+        !photo_pending && !photo_busy && auto_pending!=AUTO_WAITING &&
+        total>1 && page>=0 && page<total && phone_live() && phone_shown()==1 &&
+        same_game(job.pid);
+}
+static void resume_arrow(void){
+    if(!pending_arrow.ev)return;
+    int ev=pending_arrow.ev;
+    if(pending_arrow.pause!=pause332 || pending_arrow.pid!=job.pid ||
+       pending_arrow.epoch!=epoch || pending_arrow.revision!=revision ||
+       pending_arrow.page!=page || pending_arrow.details!=details368 || !arrow_view()){
+        pending_arrow.ev=0;
+        return;
+    }
+    if(mg_paused() || settling321)return;
+    pending_arrow.ev=0;
+    phone_log("Sunshine arrow resume page=%d elapsed_ms=%.0f",page,((phone_now)()-hold_start334)*1000);
+    app_event(ev);
+}
 void app_tick(double ignored) {
     if(mg_paused() && (phone_live() || camera_active()) && (!visible || same_game(job.pid)))return;
     check_return();
+    resume_arrow();
     reveal313();reveal318();
     if(splash_deadline && staged_card<0 && !running && phone_now()>=splash_deadline)end_splash();
     if(splash_deadline && staged_card>0 && !camera_active() && !camera_completed() && visible && same_game(job.pid) &&
        !running && !photo_busy && !photo_pending && !retry284 &&
        (!preview_wait || phone_now()-preview_sent314>=0.45) &&
        auto_pending!=AUTO_WAITING && phone_shown()==1 && phone_now()>=splash_deadline){
-        phone_log("MG394 open ready ms=%d restored=%d",(int)((phone_now()-opened_at)*1000),restored);
+        phone_log("MG394 open ready ms=%d restored=%d wall_ms=%.0f",(int)((phone_now()-opened_at)*1000),restored,((phone_now)()-opened_wall)*1000);
         splash_deadline=0;
         phone_int(INT_SLOT,staged_slot);
         offer_quote();
@@ -1504,6 +1567,16 @@ void app_tick(double ignored) {
     if(!armed && !retry284 && !auto_pending)idle_neighbors();
 }
 void app_event(int ev) {
+    pending_arrow.ev=0;
+    if(mg_paused() && (ev==EV_NEXT || ev==EV_PREV || ev==(PHONE_EV_LEFT|EV_NEXT))){
+        if(arrow_view()){
+            pending_arrow.ev=ev;
+            pending_arrow.pid=job.pid;pending_arrow.epoch=epoch;pending_arrow.page=page;
+            pending_arrow.details=details368;pending_arrow.pause=pause332;pending_arrow.revision=revision;
+            phone_log("Sunshine arrow pending page=%d ev=%d",page,ev);
+        }
+        return;
+    }
 #ifndef IDS_TEST
     if(ev==PHONE_EV_GAME || ev==EV_EXIT || ev==EV_LAUNCHFOCUSEDAPP ||
        ev==EV_OPEN_GALLERY || (ev==PHONE_EV_HIDDEN && !phone_live()))forget390();

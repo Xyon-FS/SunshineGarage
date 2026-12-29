@@ -75,7 +75,7 @@ class GarageApp(App):
         return trees
 
 app=GarageApp(name='Sunshine',slug='garagename',version='1.49',game='01.002.001',
-        requires=[('Version verified','Waiting for GTA VI 01.002.001')],
+        requires=[('Version verified','Waiting for GTA VI version check')],
         author='Sunshine',icon='Icon.png',glyph='APP_ICON_AI_ASSISTANT_SMALL',
         description='Delivery quote',**look.app_args())
 look.use(app,{0:'Sunshine'})

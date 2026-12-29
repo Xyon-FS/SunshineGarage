@@ -11,6 +11,8 @@ sdk=local/FruitBasket/sdk
 cp /project/sdk/runtime/* "$sdk/runtime/"
 cc -std=gnu11 -O2 -I"$sdk/runtime" /project/tools/test_quote_hint.c -o test-quote-hint
 ./test-quote-hint
+cc -std=gnu11 -O2 -I"$sdk/runtime" /project/tools/test_profiles.c -o test-profiles
+(cd "$(mktemp -d)" && /tmp/test-profiles)
 python3 /project/tools/test_runtime.py "$sdk/runtime"
 python3 /project/tools/test_photo_retry.py "$sdk/runtime"
 cp -R /project/src/app probe149
@@ -91,7 +93,7 @@ import re
 release = re.search(rb"^## (v[0-9][^\s]*)", Path("/project/CHANGELOG.md").read_bytes(), re.M)[1]
 label = b"SunshineGarage " + release
 assert set(re.findall(rb"SunshineGarage (v[0-9][0-9A-Za-z.-]*)", host)) == {release}
-for message in (b" is ready", b" - Waiting for GTA VI", b": Restart PS5 after the crash",
+for message in (b" - Experimental 01.003.001", b" is ready", b" - Waiting for GTA VI", b": Restart PS5 after the crash",
                 b": Check data folders", b": Port busy or service already running",
                 b": Client not registered. Check loader 9021", b": Invalid embedded client",
                 b": Check ELF loader 9021"):

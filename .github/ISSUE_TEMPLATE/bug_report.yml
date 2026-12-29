@@ -9,7 +9,7 @@ body:
     id: environment
     attributes:
       label: Test environment
-      description: Include SunshineGarage version, GTA VI build, PS5 firmware and other active payloads. Write unknown for anything you cannot check.
+      description: Include SunshineGarage version, GTA VI build, PS5 firmware and other active payloads in launch order. Write unknown for anything you cannot check.
     validations:
       required: true
   - type: textarea

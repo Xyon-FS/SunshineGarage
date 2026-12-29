@@ -1,7 +1,7 @@
 <h1 align="center"><img src="docs/sunshine.svg" alt="SunshineGarage" width="100%"></h1>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="docs/buttons/version.svg" alt="v1.1.0-rc.1 changelog"></a>
+  <a href="CHANGELOG.md"><img src="docs/buttons/version.svg" alt="v1.1.0-rc.2 changelog"></a>
   <a href="#getting-started"><img src="docs/buttons/platform.svg" alt="PS5 requirements"></a>
   <a href="LICENSE"><img src="docs/buttons/license.svg" alt="GPL v3"></a>
 </p>
@@ -14,11 +14,12 @@
   <a href="https://xyon-fs.github.io/SunshineGarage/"><img src="docs/buttons/try.svg" alt="Try interactive demo"></a>
   <a href="https://github.com/Xyon-FS/SunshineGarage/issues/new?template=bug_report.yml"><img src="docs/buttons/bug.svg" alt="Report a bug"></a>
   <a href="https://github.com/Xyon-FS/SunshineGarage/issues/new?template=feature_request.yml"><img src="docs/buttons/feature.svg" alt="Suggest a feature"></a>
-  <a href="https://www.buymeacoffee.com/WhatIdoToday"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-red.png" alt="Buy me a coffee" width="137" height="38"></a>
+  <a href="https://buymeacoffee.com/whatidotoday"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-red.png" alt="Buy me a coffee" width="137" height="38"></a>
 </p>
 
 <p align="center">
   <a href="#getting-started">Getting started</a> &nbsp;&middot;&nbsp;
+  <a href="#compatibility">Compatibility</a> &nbsp;&middot;&nbsp;
   <a href="#controls">Controls</a> &nbsp;&middot;&nbsp;
   <a href="#interactive-demo">Interactive demo</a> &nbsp;&middot;&nbsp;
   <a href="#faq">FAQ</a> &nbsp;&middot;&nbsp;
@@ -52,13 +53,13 @@ Use the arrows to switch cars and select **Specs** or **My Stats**. On a keyboar
 
 ## Getting started
 
-Tested on **GTA VI for PS5, PPSA38500, build `01.002.001`**. Back up your save before trying the mod.
+Check [compatibility](#compatibility) and back up your save before trying the mod.
 
-The download button above opens the [latest stable release](https://github.com/Xyon-FS/SunshineGarage/releases/latest). To test **v1.1.0-rc.1**, look for that exact pre-release on the [Releases page](https://github.com/Xyon-FS/SunshineGarage/releases). See the [changelog](CHANGELOG.md) for what changed.
+The download button opens the [latest stable release](https://github.com/Xyon-FS/SunshineGarage/releases/latest). Experimental support for GTA VI `01.003.001` starts with **v1.1.0-rc.2**. Check [Releases](https://github.com/Xyon-FS/SunshineGarage/releases) for availability and read the [release notes](CHANGELOG.md) before testing.
 
 1. Download **SunshineGarage.elf** and **SHA256SUMS.txt** from the same release. Compare the ELF's SHA-256 checksum with the one in the text file.
-2. Load the ELF using your compatible PS5 payload environment. Keep the ELF loader running on local port `9021` so SunshineGarage can start the app. The FruitBasket runtime is included. Run only one phone runtime at a time.
-3. Once the mod is ready, open the in-game phone and select the **Sunshine Garage** sunset icon.
+2. With GTA VI closed, load **SunshineGarage.elf** on your PS5. Keep the ELF loader running on local port `9021`. SunshineGarage includes its own phone runtime.
+3. Start GTA VI. Once SunshineGarage is ready, open the in-game phone and select the **Sunshine Garage** sunset icon.
 
 <details>
 <summary>How to check the download on Windows or Linux</summary>
@@ -71,25 +72,41 @@ Save both files in the same folder and open a terminal there. On Windows, run `G
 >
 > Check the in-game gallery before you select **Take or replace photo**. Your album needs **at least one photo and two free slots** (1–30 photos out of 32). If it's empty, take a regular photo with the in-game camera first.
 
+## Compatibility
+
+### GTA VI on PS5 (PPSA38500)
+
+| GTA VI version | Compatibility |
+| --- | --- |
+| `01.002.001` | Supported |
+| `01.002.002` | Unsupported |
+| `01.003.001` | Experimental (untested) |
+
 ### Using other payloads
+
+These results come from earlier Sunshine Garage builds on GTA VI `01.002.001`.
+
+| Other payload | Compatibility | Order of execution |
+| --- | --- | --- |
+| Leonida Enhanced Edition | Compatible | Leonida EE &rarr; Sunshine Garage &rarr; GTA VI |
+| Miami YTRadio v2.1 | Compatible (streaming unverified) | Sunshine Garage &rarr; Miami YTRadio &rarr; GTA VI |
+| Standalone FruitBasket | Incompatible | &mdash; |
 
 **Run one phone runtime at a time.** SunshineGarage includes its own customized FruitBasket runtime. Stop standalone FruitBasket (`phoned`) and any previous SunshineGarage instance before loading the ELF. Both runtimes use local UDP port `9120` and share control files under `/data/fruitbasket/phoned`. Starting one while the other is running can prevent startup or interrupt the existing session.
 
 Keep the **ELF loader** running on port `9021`. If you see **Port busy or service already running**, check for a second phone runtime or another service using UDP `9120`. Keep your photo folders intact.
 
-I tested SunshineGarage alongside **Leonida Enhanced Edition** on PS5 with GTA VI `01.002.001` and noticed no conflicts during that session. I haven't tested the two together since adding photo preloading on `dev`.
-
 Other mods that change the in-game phone, Scooter Bros, camera or gallery may interfere with SunshineGarage. If you see missing icons, incorrect photos or unexpected navigation, try a fresh GTA session with those mods disabled.
 
 ## What you can do
 
-- **Retrieve vehicle** opens the game's own quote for active, impounded and garaged vehicles. Review the fee before you confirm. If Sunshine cannot verify the selection, choose the vehicle in Scooter Bros. The game checks the distance and may decline retrieval if the vehicle is too close.
+- **Retrieve vehicle** opens the game's own quote for active, impounded and garaged vehicles. Review the fee before you confirm. If Sunshine cannot verify the selection, choose the vehicle in Scooter Bros. The game may decline retrieval if the vehicle is too close. Scooter Bros is unavailable while you have a wanted level.
 - **Take or replace photo** opens the in-game camera. Take one shot and wait for the camera to close. The photo belongs to that individual vehicle. **Restore photo** brings back its catalog image.
 - **Vehicle details** opens **Specs**. Compare speed, acceleration, road handling, off-road handling and strength. Press **L1** or **R1** to see **My Stats**, including your top speed, distance and driving time where available. GTA VI records these by model, so two cars of the same model share a driving history.
 
 ### Retrieving two cars of the same model
 
-If two cars have the same displayed name in the **same section** (active, impounded or garage), this build shows **Choose in Scooter Bros**. Select the car there yourself. Switching characters can reverse the order of the active cars. If you cannot tell them apart, back out before confirming payment.
+If two cars share a name and Sunshine cannot tell them apart, it shows **Choose in Scooter Bros**. Select the car there yourself. Switching characters can reverse the order of the active cars. If you cannot tell them apart, back out before confirming payment.
 
 When the cars are in **different sections**, SunshineGarage can open the quote automatically if it can verify the selection. Personal photos are linked to each individual vehicle. **My Stats** is shared by model.
 
@@ -110,6 +127,13 @@ When the cars are in **different sections**, SunshineGarage can open the quote a
 <summary>Do I need to install FruitBasket separately?</summary>
 
 No. SunshineGarage includes a customized FruitBasket runtime that accepts only the Sunshine Garage app. To use other FruitBasket apps, stop SunshineGarage before starting standalone FruitBasket. See [Using other payloads](#using-other-payloads).
+
+</details>
+
+<details>
+<summary>What if Sunshine asks me to restart GTA?</summary>
+
+Note the exact message, close GTA VI completely and start it again. If the problem returns, [report a bug](https://github.com/Xyon-FS/SunshineGarage/issues/new?template=bug_report.yml). Include your SunshineGarage version, game build and the order in which you started the payloads. Share only short, redacted log excerpts.
 
 </details>
 
@@ -169,7 +193,7 @@ Read the [contribution guide](CONTRIBUTING.md) to report bugs, suggest features 
 
 SunshineGarage is free and open source. If you enjoy my work, you can buy me a coffee to fuel my next late-night coding session. Thanks for your support!
 
-<a href="https://www.buymeacoffee.com/WhatIdoToday"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-red.png" alt="Buy me a coffee" width="217" height="60"></a>
+<a href="https://buymeacoffee.com/whatidotoday"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-red.png" alt="Buy me a coffee" width="217" height="60"></a>
 
 ## Project information
 

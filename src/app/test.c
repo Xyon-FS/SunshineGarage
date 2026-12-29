@@ -1,5 +1,12 @@
 #include <assert.h>
 #include <unistd.h>
+#include <stdatomic.h>
+static atomic_int hide_index;
+static void pause_mock_read(int point){
+    if(atomic_load(&hide_index)!=point)return;
+    atomic_store(&hide_index,2);
+    while(atomic_load(&hide_index)==2)usleep(1000);
+}
 #include <stdlib.h>
 
 #include <stdio.h>
@@ -44,6 +51,7 @@ const char *test_expected(unsigned i){
 static int opens,closes,active,writes;
 int reject322=-1;
 static int cancel322;
+static int cancel_item;
 int test_interrupted(void){if(cancel322 && calls>=cancel322)return 1;return ((mode==14 || mode==35 || mode==36) && calls>=3)||(mode==15 && calls>=4);}
 static uint32_t slot(int i){uint32_t slots[]={0x2255fa35,0x1142580e,0xa772847c,0x7802a00f,0x7802a00f,0x48c26615,0x8d67a626,0xe99f1e83,0x8963c745,0x15fb6b1f};return slots[i];}
 int fake_write(uint64_t a,const void *p,uint32_t n){
@@ -120,6 +128,7 @@ static int query(uint64_t fn,const uint64_t *a,int argc,uint64_t ret[3],unsigned
         assert(!active && (closes==10 || (fast_test && closes==7)) && argc==4 && a[0]==100 && a[1]==CMP_PAGE+160 &&
                a[2]==CMP_PAGE+64 && !a[3] && phone_shown()==1);
         item_calls++;
+        if(cancel_item && item_calls==cancel_item)cancel322=calls;
         if(variant293==6)return PHONE_NATIVE_TIMEOUT;
         if(variant293==10){ret[0]=0;return PHONE_NATIVE_OK;}
         if(fast_test){
@@ -135,6 +144,7 @@ static int query(uint64_t fn,const uint64_t *a,int argc,uint64_t ret[3],unsigned
         for(int g=0;g<3;g++)for(int j=0;j<48;j++){
             if(memcmp(cmp_area+40,mock_rows[g][j],16))continue;
             memcpy(cmp_area+16,mock_rows[g][j],64);
+            if(variant293==11)cmp_area[0]^=1; // changed guard outside the result
             if(g==2 && variant293>=1 && variant293<=4)
                 cmp_area[16+((int[]){0,3,4,5,9})[variant293]]^=1;
             if(variant293==7 && g==0)cmp_area[24]^=1;
@@ -169,6 +179,8 @@ static int query(uint64_t fn,const uint64_t *a,int argc,uint64_t ret[3],unsigned
         if(mode==55)p[6]=1;
         if(mode==56 && key==2)p[4]++;
         if(mode==57)p[16]=1;
+        if(a[2]==16)pause_mock_read(1);
+        if(a[2]==18)pause_mock_read(3);
         ret[0]=1;
     }else if(fn==OPEN_QUERY){
         assert(!active && i<10 && argc==3 && a[0]==100u+(i==4 || i==9) && a[1]==addr(i)+64 && a[2]==addr(i)+160);
@@ -186,6 +198,7 @@ static int query(uint64_t fn,const uint64_t *a,int argc,uint64_t ret[3],unsigned
         if(fast_test)i=sequence295[i];
         assert(active && a[0]==(i%2)*4u);
         if(fn==ROW_QUERY){
+            if(!i && a[1]==2)pause_mock_read(4);
             assert(argc==3 && a[1]<(i>=5?48:8) && a[2]==addr(10)+64);
             uint32_t *p=mem[10]+16;
             static const uint32_t keys[]={0x893f984b,0x9414ceb9,0xb52a3f73,0xf44e8ee3,0x4aa25307,0xe373055e,0xff93b502,0x207709b7,0x8c1c772f,0x381809f8};
@@ -308,6 +321,33 @@ int main(void) {
         for(int i=0;i<40;i++){desktop_advance(50);assert(!desktop_wait_jobs(2000));}
         assert(calls==125 && desktop_screen()->ints[INT_READY]);
         printf("PASS 357 entry mode=%d calls=%d\n",mode,calls);
+        desktop_stop();return 0;
+    }
+    if(getenv("SUN_COLD_HIDE")){
+        int point=atoi(getenv("SUN_COLD_HIDE"));
+        for(int pass=0;pass<(point==4?2:1);pass++){
+            atomic_store(&hide_index,point);
+            desktop_phone(1,1,1);desktop_event(EV_MG_GARAGE_FOCUS);
+            for(int i=0;i<30 && atomic_load(&hide_index)!=2;i++){
+                desktop_advance(60);desktop_wait_jobs(50);
+            }
+            assert(atomic_load(&hide_index)==2);
+            desktop_phone(1,0,0);
+            atomic_store(&hide_index,0);
+            assert(!desktop_wait_jobs(2000) && !active && opens==closes);
+            if(point==3)desktop_advance(50);
+            resume_scan(0);
+        }
+        if(getenv("SUN_COLD_CHANGED"))mem[0][40]++;
+        desktop_phone(1,1,1);desktop_event(EV_MG_GARAGE_FOCUS);
+        for(int i=0;i<50;i++){desktop_advance(50);assert(!desktop_wait_jobs(2000));}
+        if(getenv("SUN_COLD_CHANGED")){
+            assert(!desktop_screen()->ints[INT_READY] && !writes && !opens);
+            puts("PASS changed cold workspace rejected before writes");
+            desktop_stop();return 0;
+        }
+        assert(desktop_screen()->ints[INT_READY] && calls==65 && opens==closes);
+        printf("PASS cold cancellation point=%d followed by fresh garage\n",point);
         desktop_stop();return 0;
     }
     if(getenv("COLD322")){
@@ -436,6 +476,31 @@ int main(void) {
         if(!variant293)assert(calls==65 && item_calls==18 && closes==7);
         else assert(closes==10 && calls==125+item_calls+(variant293==2?19:0));
         printf("PASS 295 cold variant=%d calls=%d targeted=%d\n",variant293,calls,item_calls);
+        if(getenv("SUN_ISOLATE")){
+            assert((variant293==6 || variant293==11) && item_calls==1 && cmp_area[40]);
+            assert(cmp_area[0]==(variant293==11));
+            uint32_t saved[64];memcpy(saved,cmp_area,sizeof saved);
+            variant293=item_calls=0;resume_scan(42);
+            desktop_phone(0,0,0);desktop_phone(1,1,1);desktop_event(EV_MG_GARAGE_FOCUS);
+            for(int frame=0;frame<32;frame++){desktop_advance(50);assert(!desktop_wait_jobs(2000));}
+            assert(!item_calls && calls==125 && s->ints[INT_READY]);
+            assert(!memcmp(saved,cmp_area,sizeof saved));
+            puts("PASS ambiguous lookup left untouched on next garage scan");
+            desktop_stop();return 0;
+        }
+        if(getenv("SUN_INTERRUPT")){
+            static const uint32_t zero[64];
+            for(int round=0;round<2;round++){
+                cancel322=item_calls=0;resume_scan(42);cancel_item=round?0:4;
+                desktop_phone(0,0,0);desktop_phone(1,1,1);desktop_event(EV_MG_GARAGE_FOCUS);
+                for(int frame=0;frame<32;frame++){desktop_advance(50);assert(!desktop_wait_jobs(2000));}
+                if(!round)assert(item_calls==4 && !active && opens==closes);
+                assert(!memcmp(cmp_area,zero,sizeof zero));
+            }
+            assert(item_calls==18 && calls==65 && s->ints[INT_READY]);
+            puts("PASS interrupted fourth lookup leaves next refresh on fast route");
+            desktop_stop();return 0;
+        }
         if(!variant293){
             for(int quote=0;quote<2;quote++){
                 int before=calls;
@@ -536,6 +601,38 @@ int main(void) {
         resume_scan(42);press(EV_UPDATE);compare292(calls);
         desktop_stop();return 0;
     }
+    if(getenv("SUN_INDEX_HIDE")){
+        for(int early=0;early<3;early++){
+            resume_scan(43);
+            atomic_store(&hide_index,1);
+            desktop_event(EV_UPDATE);
+            for(int i=0;i<2000 && atomic_load(&hide_index)!=2;i++)usleep(1000);
+            assert(atomic_load(&hide_index)==2);
+            desktop_phone(1,1,0);
+            desktop_event(EV_LAUNCHFOCUSEDAPP);
+            if(early==2)mem[10][0]^=1; // changed guard while query was in flight
+            atomic_store(&hide_index,0);
+            assert(!desktop_wait_jobs(2000));
+            assert(!active && opens==closes);
+            if(early==2){
+                assert(mem[10][0] && mem[10][40]);
+                desktop_advance(1);desktop_phone(1,1,1);desktop_advance(1500);
+                assert(!s->ints[INT_READY] && mem[10][0] && mem[10][40]);
+                puts("PASS changed index guard preserved, actions remain blocked");
+                break;
+            }
+            assert(!(mem[10][40]|mem[10][41]|mem[10][42]|mem[10][43]));
+            if(!early)desktop_advance(1);
+            resume_scan(43);
+            desktop_event(PHONE_EV_PAGE(0));desktop_phone(1,1,1);
+            desktop_event(EV_MG_QUOTE_ROW);
+            for(int i=0;i<40;i++){desktop_advance(50);assert(!desktop_wait_jobs(2000));}
+            assert(calls==125 && s->ints[INT_READY] && opens==closes);
+            press(EV_NEXT);assert(s->ints[INT_READY]);
+        }
+        puts("PASS index hidden mid-read, revalidated on both callback orderings");
+        desktop_stop();return 0;
+    }
     if(getenv("MG322_RECOVERY")){
         extern void mg_gate321(int);
         for(int k=0;k<4;k++){
@@ -631,6 +728,7 @@ int main(void) {
     }
     if(getenv("SUN_REOPEN")){
         for(int i=0;i<3;i++){
+            int before=calls;
             desktop_phone(1,1,0);
             desktop_advance(100);
             if(i){
@@ -646,6 +744,7 @@ int main(void) {
             }
             for(int j=0;j<50;j++){desktop_advance(50);assert(!desktop_wait_jobs(2000));}
             assert(s->ints[INT_SLOT]<273 && s->ints[INT_READY]);
+            assert(i ? calls>0 : calls==before);
         }
         puts("PASS rapid reopen preserves splash minimum and returns to a usable card");
         desktop_stop();return 0;
@@ -696,6 +795,41 @@ int main(void) {
         for(int frame=0;frame<24;frame++){desktop_advance(50);assert(!desktop_wait_jobs(2000));}
         assert(s->ints[INT_SLOT]==4 && s->ints[INT_READY] && calls==n);
         puts("PASS 296 quote focus, wait, back, launch and genuine reopen");
+        desktop_stop();return 0;
+    }
+    if(getenv("SUN_ARROWS")){
+        extern void mg_pause(int),mg_gate321(int);
+        int n=calls;
+        assert(s->ints[INT_CHOICE]==257);
+        mg_gate321(1);mg_pause(1);
+        desktop_event(PHONE_EV_LEFT|EV_NEXT);desktop_event(EV_NEXT);
+        desktop_advance(400);mg_pause(0);desktop_advance(50);
+        assert(s->ints[INT_CHOICE]==257);
+        mg_gate321(0);desktop_advance(100);desktop_advance(100);
+        assert(s->ints[INT_CHOICE]==258);
+        mg_pause(1);desktop_event(EV_NEXT);desktop_advance(900);mg_pause(0);desktop_advance(100);
+        assert(s->ints[INT_CHOICE]==258);
+        mg_pause(1);desktop_event(EV_NEXT);mg_pause(0);mg_pause(1);mg_pause(0);desktop_advance(100);
+        assert(s->ints[INT_CHOICE]==258);
+        mg_pause(1);desktop_event(EV_NEXT);desktop_event(EV_DETAILS);mg_pause(0);desktop_advance(100);
+        assert(s->ints[INT_CHOICE]==258);
+        mg_pause(1);desktop_event(EV_NEXT);mg_pause(0);
+        desktop_event(PHONE_EV_LEFT|EV_NEXT);desktop_advance(100);
+        assert(s->ints[INT_CHOICE]==257);
+        desktop_event(EV_DETAILS);
+        assert(s->ints[INT_ADVANCE]>=6);
+        mg_pause(1);desktop_event(EV_NEXT);desktop_advance(370);mg_pause(0);desktop_advance(100);
+        assert(s->ints[INT_ADVANCE]>=6);
+        desktop_event(EV_MG_RESTORE_BACK);
+        assert(s->ints[INT_CHOICE]==258 && calls==n);
+        extern int test_pending_arrow(void);
+        mg_pause(1);desktop_event(EV_NEXT);
+        assert(test_pending_arrow()==EV_NEXT);
+        desktop_phone(1,1,0);
+        assert(!test_pending_arrow());
+        mg_pause(0);desktop_phone(1,1,1);desktop_advance(100);
+        assert(!test_pending_arrow());
+        puts("PASS deferred arrows on home and details, expiry, replacement, cancellation");
         desktop_stop();return 0;
     }
     if(getenv("MG291_FOCUS")){

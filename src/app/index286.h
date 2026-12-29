@@ -9,9 +9,16 @@ static int stage_checked322(struct request *r,uint64_t page,unsigned offset,cons
     if(rc!=PHONE_GAME_OK)goto fail;
     code=2;
     if(memcmp(buf,expected[10],256))goto fail;
-    memcpy((unsigned char *)buf+offset,src,n);
     code=3;
-    if(!supported(r->pid))goto fail;
+    if(!same_game(r->pid))goto fail;
+    // HIDDEN can arrive between the initial read and this write. Stop normal
+    // work, but permit the verified cancellation cleanup of the root only.
+    if(cleanup){
+        const uint32_t zero[4]={0};
+        if(page!=r->base+2560 || offset!=160 || n!=sizeof zero ||
+           memcmp(src,zero,sizeof zero) || memcmp(buf+40,pending.root[0],sizeof zero))goto fail;
+    }else if(phone_shown()!=1 || phone_job_cancelled())return 0;
+    memcpy((unsigned char *)buf+offset,src,n);
     code=4;
     rc=phone_game_write(page+offset,src,n);
     if(rc!=PHONE_GAME_OK)goto fail;
@@ -145,8 +152,8 @@ static int stage_child(struct request *r,uint64_t page,unsigned offset,const voi
 // Only after successful synchronous reads and closed handles. No native replay.
 static void cancel_index322(struct request *r){
     const uint32_t zero[4]={0};
-    if(!r->previous || r->why || r->err || !phone_job_cancelled() ||
-       !r->base || r->previous!=r->base || !pending.count ||
+    if(r->why || r->err || (!phone_job_cancelled() && phone_shown()==1) ||
+       !r->base || (r->previous && r->previous!=r->base) || !pending.count ||
        memcmp(expected[10]+40,pending.root[0],16))return;
     if(stage_checked322(r,r->base+2560,160,zero,16,1))
         phone_log("MG394 cancelled index, cleared verified input");
@@ -175,7 +182,7 @@ static int read_children(struct request *r,uint32_t inv){
         uint32_t ok=0;
         r->index_reads309++;reads++;
         if(!call(r,CHILD_QUERY,args,4,&ok)){
-            if(!r->why && !phone_job_cancelled())r->why="Index read interrupted";
+            if(!r->why && !phone_job_cancelled() && phone_shown()==1)r->why="Index read interrupted";
             return 0;
         }
         if(ok!=1 || phone_game_read(page,buf,256)!=PHONE_GAME_OK ||

@@ -482,8 +482,13 @@ static void apps_unplace(void) { g_abump = CARD_OFFSET400 + CARD_ROOM400; for (i
 // The title's content version (its param.json) and a CRC-32C of 64 code bytes after each hook site (never patched:
 // the jmp is the 8 bytes before them). Another build: the session is refused with one log line. A site CRC of 0 here
 // is not pinned yet: logged, not checked.
-#define GAME_VERSION "01.002.001"
-#define PARAM "/system_data/priv/appmeta/" TITLE "/param.json"
+#include "sg_profile.h"
+static void notify(const char *msg);
+#define SUNSHINE_LABEL "SunshineGarage v1.1.0-rc.2"
+static double profile_wait_start;
+static enum sg_profile session_profile;
+static int reference_checked, session_installed;
+#include "sg_metadata.h"
 static const struct { const char *name; uint64_t site; uint32_t crc; } SITES[] = {
     {"load", SITE, 0xe396e7eb}, {"event", ESITE, 0x70acf1b9}, {"walker", WSITE, 0xc46425f2}, {"notify", NSITE, 0x61d0b7da},
     {"always-on", PSITE, 0xac022ff6}};
@@ -492,20 +497,55 @@ static uint32_t crc32c(const uint8_t *b, size_t n) {
     for (size_t i = 0; i < n; i++) { c ^= b[i]; for (int k = 0; k < 8; k++) c = c & 1 ? (c >> 1) ^ 0x82f63b78u : c >> 1; }
     return ~c;
 }
-static int game_build_ok(void) {   // 1 ok, 0 another build, -1 code not readable yet
-    char b[4096] = "", v[32] = ""; FILE *f = fopen(PARAM, "r");
-    if (f) { size_t n = fread(b, 1, sizeof b - 1, f); b[n] = 0; fclose(f); }
-    const char *k = strstr(b, "\"contentVersion\"");
-    if (k && (k = strchr(k + 16, '"'))) { size_t n = strcspn(k + 1, "\""); if (n < sizeof v) { memcpy(v, k + 1, n); v[n] = 0; } }
-    g_build_known = v[0] && !strcmp(v, GAME_VERSION);
-    if (v[0] && strcmp(v, GAME_VERSION)) { L("game version %s: this phoned is for %s - off for this session", v, GAME_VERSION); return 0; }
+static int game_build_ok(void) {
+    char v[32] = "", mounted[32] = "";
+    enum sg_profile profile = sg_detect(v, mounted);
+    g_build_known = 0;
+    if (!sg_candidate(profile)) {
+        if (profile == SG_UNKNOWN) {
+            double now = phone_now();
+            if (!profile_wait_start) profile_wait_start = now;
+            if (now - profile_wait_start < 5) return -1;
+        }
+        L("Sunshine profile refused installed=%s mounted=%s status=%d", v, mounted, profile);
+        notify(
+               profile == SG_CONFLICT ? "SunshineGarage: conflicting GTA versions" :
+               profile == SG_UNKNOWN ? "SunshineGarage: GTA version unavailable" :
+               "SunshineGarage: unsupported GTA version");
+        return 0;
+    }
+    if (session_profile != profile) {
+        if (session_profile != SG_UNKNOWN) {
+            L("Sunshine profile changed during startup");
+            notify(SUNSHINE_LABEL ": GTA version changed");
+            return 0;
+        }
+        session_profile = profile;
+        L("Sunshine profile installed=%s mounted=%s experimental=%d", v, mounted, profile == SG_EXPERIMENTAL);
+    }
+    if (profile == SG_EXPERIMENTAL && !reference_checked) {
+        if (phone_now() - profile_wait_start < 32) return -1;
+        notify(SUNSHINE_LABEL ": 01.003.001 reference timeout");
+        return 0;
+    }
+    if (!sg_enabled(profile, reference_checked == 1)) {
+        notify(SUNSHINE_LABEL ": 01.003.001 reference mismatch");
+        return 0;
+    }
     for (size_t i = 0; i < sizeof SITES / sizeof SITES[0]; i++) {
-        uint8_t c[64]; if (prw(SITES[i].site + 8, c, sizeof c, 0)) return -1;
+        uint8_t c[64]; if (prw(SITES[i].site + 8, c, sizeof c, 0)) {
+            if (profile != SG_EXPERIMENTAL || phone_now() - profile_wait_start < 30) return -1;
+            L("Sunshine experimental check unreadable: %s", SITES[i].name);
+            notify(SUNSHINE_LABEL ": 01.003.001 check timed out");
+            return 0;
+        }
         uint32_t x = crc32c(c, sizeof c);
         if (!SITES[i].crc) { static int said[8]; if (!said[i]++) L("%s site code crc %08x (not pinned)", SITES[i].name, x); }
-        else if (x != SITES[i].crc) { L("%s site code is not this build's (crc %08x, expected %08x) - off for this session", SITES[i].name, x, SITES[i].crc); return 0; }
+        else if (x != SITES[i].crc) { L("%s site code is not this build's (crc %08x, expected %08x) - off for this session", SITES[i].name, x, SITES[i].crc);
+            if (profile == SG_EXPERIMENTAL) notify(SUNSHINE_LABEL ": 01.003.001 phone mismatch");
+            return 0; }
     }
-    if (!v[0]) { static int said; if (!said++) L("game version not readable (%s): going by the site code only", PARAM); }
+    g_build_known = 1;
     return 1;
 }
 // The control block's page (ctl.inc): the module's own data page, past its data, so the game can write it like that data.
@@ -2096,7 +2136,8 @@ static unsigned state321(double t){
 static void reply(struct app *a,const struct sockaddr_in *to, int type, const char *slug, uint32_t token) {
     struct ph_ack m; memset(&m, 0, sizeof m);
     m.h.type = type; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = token; strncpy(m.h.slug, slug, sizeof m.h.slug - 1);
-    m.caps = PH_CAP_EXT | PH_CAP_SHOWN | PH_CAP_LIVE | PH_CAP_COMMIT | PH_CAP_COMMIT_64K | PH_CAP_NATIVE | PH_CAP_HOOKW | PH_CAP_PICS_SHOWN; m.game = g_pid > 0 ? g_pid : 0;
+    m.caps = PH_CAP_EXT | PH_CAP_SHOWN | PH_CAP_LIVE | PH_CAP_COMMIT | PH_CAP_COMMIT_64K | PH_CAP_NATIVE | PH_CAP_HOOKW | PH_CAP_PICS_SHOWN;
+    m.game = sg_session_pid(g_pid, session_installed, g_build_known, session_profile, reference_checked == 1);
     {   // app audio: the mixer is there and carries this app's slot (a v4 mixer: slots 0..7 only)
         unsigned av = audio_host_version(phone_now());
         if (av == AUDIO_VERSION_V5) m.caps |= PH_CAP_AUDIO;
@@ -3828,6 +3869,13 @@ static void close_tick(struct app *a, int was, int s, int active) {
     char p[160]; snprintf(p, sizeof p, FB_APPS "/%s/stop", a->slug); FILE *f = fopen(p, "w"); if (f) fclose(f);
     L("app %s: closed on exit (App close_on_exit): it stays stopped until FruitBasket's Start", a->slug);
 }
+static double grid_seen_at;
+static uint32_t grid_seen_id, grid_seen_index;
+static void trace_home(const char *event, uint32_t arg) {
+    L("HomeTrace %s arg=%u grid=%08x slot=%u age_ms=%.0f home=%d inapp=%d",
+      event,arg,grid_seen_id,grid_seen_index,grid_seen_at?(phone_now()-grid_seen_at)*1000:-1.,
+      g_homeup,g_inapp);
+}
 static void shown_tick(void) {
     for (int k = 0; k < NAPPS; k++) {
         struct app *a = &A[k]; if (!a->used) continue;
@@ -3841,6 +3889,7 @@ static void shown_tick(void) {
             reply(a, &a->addr, PH_ACK, a->slug, a->token);
         }
         if (s == was) continue;
+        if(s && !strcmp(a->slug,"garagename"))trace_home("shown",a->id);
         g_picnow = 1;   // borrow or return the grid icon even when focus hasn't moved
         if (!s) {
             a->waiting = 0; a->flip = 0;
@@ -3971,6 +4020,7 @@ static void grid_focus(const uint32_t e4[4]) {   // home grid focus: one of ours
     g_gridseen = 1; g_homeup = 1; pages_focus_seen(e4[2]); card_owner(e4[2]);
     if (!g_alt) { g_alt = 1; L("launcher in: the page slot takes its table entry"); page_arm(-1, 0); }
     g_page = 0; g_inapp = 0; g_onpage = 0; g_lastgrid = e4[2];
+    grid_seen_at=phone_now();grid_seen_id=e4[2];grid_seen_index=e4[3];
     int k = -1; for (int i = 0; i < NAPPS; i++) if (A[i].used && A[i].ready &&
             (A[i].id == e4[2] || (A[i].fallback && (A[i].fallback == e4[2] || ICON_BASE + i == e4[2])))) k = i;
     if (k >= 0) remember353(k,e4);
@@ -4037,6 +4087,10 @@ static int sym_check(const struct gsym *t, int n, uint8_t *ok, int *unread) {   
         uint8_t b[16]; ok[i] = 0;
         uint64_t at = t[i].site ? t[i].site : t[i].addr;
         if (prw(at, b, sizeof b, 0)) { (*unread)++; continue; }
+        if (session_profile == SG_EXPERIMENTAL) {
+            if (!memcmp(b, t[i].b, sizeof b)) { ok[i] = 1; m++; }
+            continue;
+        }
         hk_load();   // a mod's jump phoned wrote there (fb_hook_write): compared as the bytes it replaced, kept in the ledger
         for (int h = 0; h < g_hkn; h++) for (uint32_t k = 0; k < g_hk[h].n; k++) {
             uint64_t x = g_hk[h].at + k; if (x >= at && x < at + sizeof b) b[x - at] = g_hk[h].orig[k]; }
@@ -4050,19 +4104,30 @@ static void sym_tick(double t) {
         if (g_sympid != 0) { g_sympid = 0; fb_put(FB_SYMS_FILE, "game 0\n", 7); }
         return;
     }
-    if (g_sympid == g_pid || t - g_symt < 1) return;
+    if (!sg_candidate(session_profile) || g_sympid == g_pid || t - g_symt < 1) return;
     if (g_symchk != g_pid) { g_symchk = g_pid; g_symfrom = t; }
     g_symt = t;
-    char v[24] = ""; fb_game_version(v, sizeof v);
+    const char *v = session_profile == SG_EXPERIMENTAL ? SG_EXPERIMENTAL_VERSION : SG_VERIFIED_VERSION;
     int best = -1, bm = -1, n = 0, unread = 0; static uint8_t ok[512], tmp[512];
     for (int k = 0; k < (int)(sizeof GSYM_TABLES / sizeof *GSYM_TABLES); k++) {
-        if (GSYM_TABLES[k].n > (int)sizeof ok || (v[0] && strcmp(v, GSYM_TABLES[k].version))) continue;
+        if (GSYM_TABLES[k].n > (int)sizeof ok || strcmp(SG_VERIFIED_VERSION, GSYM_TABLES[k].version)) continue;
         int u, m = sym_check(GSYM_TABLES[k].t, GSYM_TABLES[k].n, tmp, &u);
         if (m > bm) { best = k; bm = m; unread = u; memcpy(ok, tmp, GSYM_TABLES[k].n); }
     }
     if (best >= 0 && unread && t - g_symfrom < 30) return;   // (code not readable yet: asked again for up to 30 s)
+    if (session_profile == SG_EXPERIMENTAL) {
+        if (reference_checked < 0) return;
+        if (best < 0 || !sg_exact(ok, GSYM_TABLES[best].n)) {
+            L("Sunshine experimental check failed matched=%d total=%d unread=%d", bm,
+              best < 0 ? 0 : GSYM_TABLES[best].n, unread);
+            if (best >= 0) for (int i=0; i<GSYM_TABLES[best].n; ++i)
+                if (ok[i] != 1) L("Sunshine mismatch %s", GSYM_TABLES[best].t[i].name);
+            reference_checked = -1;
+            return;
+        }
+    }
     size_t cap = 64 + (best >= 0 ? (size_t)GSYM_TABLES[best].n * 80 : 0), o = 0; char *b = malloc(cap); if (!b) return;
-    o += snprintf(b + o, cap - o, "game %d %s\n", (int)g_pid, best >= 0 ? GSYM_TABLES[best].version : v[0] ? v : "unknown");
+    o += snprintf(b + o, cap - o, "game %d %s\n", (int)g_pid, v);
     for (int i = 0; best >= 0 && i < GSYM_TABLES[best].n; i++) {
         const struct gsym *e = &GSYM_TABLES[best].t[i];
         if (ok[i] == 2) L("game addresses: %s (%#lx) has another mod's jump at its start: checked past it", e->name, (unsigned long)e->addr);
@@ -4070,7 +4135,14 @@ static void sym_tick(double t) {
         else { o += snprintf(b + o, cap - o, "# left out: %s\n", e->name);
                if (i - n < 8) L("game addresses: %s (%#lx) isn't this build's: left out", e->name, (unsigned long)e->addr); }   // (the rest: in the file)
     }
-    fb_put(FB_SYMS_FILE, b, o); free(b); g_sympid = g_pid;
+    int published = fb_put(FB_SYMS_FILE, b, o);
+    free(b);
+    if (published != 0 && session_profile == SG_EXPERIMENTAL) {
+        L("Sunshine experimental reference publication failed");
+        return;
+    }
+    g_sympid = g_pid;
+    reference_checked = 1;
     g_symtab = best >= 0 ? GSYM_TABLES[best].t : NULL; g_symn = best >= 0 ? GSYM_TABLES[best].n : 0; if (best >= 0) memcpy(g_symok, ok, (size_t)g_symn);
     if (best < 0) L("game addresses: no table for game version %s", v[0] ? v : "(not readable)");
     else L("game addresses: %d of %d of the %s table match", n, GSYM_TABLES[best].n, GSYM_TABLES[best].version);
@@ -4285,9 +4357,9 @@ static int activity332(double now,int reset){
     changed385=0;
     static double changed,last,restart;
     static uint32_t previous;
-    static int held,progress,valid;
+    static int held,progress,valid,short_stall;
     uint32_t beat;
-    if(reset){moving358=0;held=progress=valid=0;}
+    if(reset){moving358=0;held=progress=valid=short_stall=0;}
     if(!g_ncon || !g_nt || !(g_hmask>>H_PP&1) || dr(CTL+FB_NC_BEAT,&beat,4)){
         moving358=0;valid=progress=0;
         return -1;
@@ -4300,15 +4372,25 @@ static int activity332(double now,int reset){
                 world358.ped && world358.last-world358.start>=NC_SETTLE_S;
             L("MG400 activity gap_ms=%.0f fresh=%d",gap*1000,startup_gap400);
         }
-        moving358=0;previous=beat;last=changed=now;valid=1;progress=0;
+        moving358=0;previous=beat;last=changed=now;valid=1;progress=short_stall=0;
         return held;
     }
+    double interval=now-last;
     last=now;
+    // Only defer a new session hold. An existing hold still requires
+    // uninterrupted recovery under the original 75 ms criterion.
     if(previous==beat && now-changed>=0.075){
-        if(!held)L("MG332 activity stopped beat=%u",previous);
-        held=1;progress=0;
+        short_stall=1;
+        if(held)progress=0;
+        else if(now-changed>=0.250){
+            L("MG332 activity stopped beat=%u elapsed_ms=%.0f",previous,(now-changed)*1000);
+            held=1;progress=0;
+        }
     }
     if(beat!=previous){
+        if(short_stall)L("MG332 beat resumed observed_ms=%.0f sample_ms=%.0f held=%d",
+                         (now-changed)*1000,interval*1000,held);
+        short_stall=0;
         changed385=1;moving358=1;previous=beat;changed=now;
         if(held){
             if(!progress)restart=now;
@@ -4564,14 +4646,15 @@ static int own_home_focus(void){
     return a->used && a->ready && a->shown && !a->stale &&
         !strcmp(a->slug,CLIENT353) && a->id==g_lastgrid;
 }
-static void confirm_home_launch(int quote,const uint32_t *e){
+static int confirm_home_launch(int quote,const uint32_t *e){
     if((!g_held && !loaded_home) || quote || e[1]!=0xb841988cu || e[2]!=0xe15de0a1u || e[3]!=0 ||
-       !own_home_focus())return;
+       !own_home_focus())return 0;
     g_held=0;
     native_grid_focus(g_hold4);
     shown_tick();
     if(loaded_home)g_inapp=1;
     L("Sunshine Home relaunch confirmed");
+    return 1;
 }
 static void focus_loaded(void) {   // a screen or page just loaded: we are in an app; a held grid focus was the bounce
     if (g_held) { g_held = 0; L("grid focus %08x during a page load (%.0f ms after it): ignored", g_hold4[2], (phone_now() - g_holdt) * 1000); }
@@ -5217,6 +5300,10 @@ static void on_event(uint32_t e4[4]) {
     // it hides the client before it can leave camera mode or change vehicles.
 
     int k361=g_active;
+    if(e4[1]==0xb841988cu && (e4[2]==0xf17981d3u || e4[2]==0xe15de0a1u)){
+        trace_home(e4[2]==0xf17981d3u?"widget":"launch",e4[3]);
+        L("HomeTrace held=%d loaded=%d shown=%d focus=%d",g_held,loaded_home,k361>=0 && A[k361].shown,g_focus);
+    }
     if(e4[1]==0xb841988cu && e4[2]==0xf17981d3u)
         L("Sunshine widget grid=%08x index=%u home=%d inapp=%d held=%d shown=%d focus=%d",
           g_lastgrid,e4[3],g_homeup,g_inapp,g_held,k361>=0 && A[k361].shown,g_focus);
@@ -5263,7 +5350,7 @@ static void on_event(uint32_t e4[4]) {
         paired361=0;
 
     int quote257=mg257_source(e4,marker257);
-    confirm_home_launch(quote257,e4);
+    int home_relaunch=confirm_home_launch(quote257,e4);
     if(e4[1]==EV_FOCUS || e4[1]==0xb841988cu || marker257)loaded_home=0;
     if(marker257){review258(e4,0);return;}
     if(e4[1]==0xb841988cu && e4[2]==0xe15de0a1u)
@@ -5353,6 +5440,9 @@ review258(e4,quote257);
     for (int j = 0; j < 3; j++) if (g_card >= 0 && (e4[1] == CARD_EV_HASH[j] || e4[2] == CARD_EV_HASH[j] || e4[3] == CARD_EV_HASH[j])) {
         if (g_cardctl && !g_cardown) { L("card button %d ignored: the selector is on the home screen, not the card (a control left lit)", j); return; }
         L("card button %d -> %s", j, A[g_card].slug); send_event(&A[g_card], PH_EV_CARD + j); return; }
+    // HIDDEN/SHOWN already represent this Home transition. Forwarding it as
+    // another launch would simulate leaving for a quote and discard the list.
+    if(home_relaunch)return;
     for (int pass = 0; pass < 2; pass++)    // a button event: the active app first, then any app that has it
         for (int k = 0; k < NAPPS; k++) {
             if (!A[k].used || (pass == 0) != (k == g_active)) continue;
@@ -5584,7 +5674,7 @@ static void guard_tick(double t) {
 
 #include "fbnotify.h"
 static void notify(const char *msg) { fb_notify_send(msg); L("notified: %s", msg); }
-#define SUNSHINE_LABEL "SunshineGarage v1.1.0-rc.1"
+
 static void apps_launch(double t) {
     struct launch *l = launch_get(CLIENT353);
     struct app *a = app_find(CLIENT353);
@@ -5699,9 +5789,11 @@ int main(void) {
         PROF(1);
         if (ready != 1 && t - t0 > 4) {
             struct app *mg = app_find(CLIENT353);
-            if (g_guard || (mg && mg->ready && mg->build == SCREEN353 && g_pid > 0)) {
+            if (g_guard || (mg && mg->ready && mg->build == SCREEN353 && g_pid > 0 &&
+                            g_build_known && (state == 1 || state == 2))) {
                 ready = 1;
                 notify(g_guard ? SUNSHINE_LABEL ": Restart PS5 after the crash" :
+                    session_profile == SG_EXPERIMENTAL ? SUNSHINE_LABEL " - Experimental 01.003.001" :
                     SUNSHINE_LABEL " is ready");
             } else if (!ready && mg && mg->ready && g_pid <= 0) {
                 ready = 2;
@@ -5728,6 +5820,7 @@ int main(void) {
             ++generation320;
             invalidate320();
             g_lastgrid=0;
+            grid_seen_at=0;grid_seen_id=grid_seen_index=0;
             if (g_inapp || (g_active >= 0 && A[g_active].shown)) {
                 grid_wait_home = 1;
                 L("grid: deferring Home redraw after app model loss");
@@ -5763,7 +5856,10 @@ int main(void) {
                 dp_reset_pending();
                 cp_unsaved = 0; g_cpses = 0; g_dpbase = 0;
                 memset(&g_gm, 0, sizeof g_gm);
-                g_options = g_options_tried = 0; g_pid = p; state = 0; reset358(); g_play_on = g_nclive_on = 0; g_mstate = g_mreg = g_gstate = 0; memset(g_ust, 0, sizeof g_ust);
+                g_options = g_options_tried = 0; profile_wait_start = t; g_build_known = 0; session_profile = SG_UNKNOWN;
+                reference_checked = session_installed = 0; g_sympid = -1; g_symchk = -1; g_symt = 0; ready = 0;
+                g_pid = p; state = 0; reset358(); g_play_on = g_nclive_on = 0; g_mstate = g_mreg = g_gstate = 0; memset(g_ust, 0, sizeof g_ust);
+                grid_seen_at=0;grid_seen_id=grid_seen_index=0;
                 g_warm.fn = 0; g_warm.call = 0; g_warm.retry = 0; nq_game_gone(); rows_game_reset();
                 live_forget();
                 for (int k = 0; k < NAPPS; k++) {
@@ -5793,17 +5889,22 @@ int main(void) {
         }
         PROF(2); guard_tick(t); PROF(3);
         g_ncon = g_pid > 0 && (state == 1 || state == 2); nq_tick(t); dp_tick();   // native calls: one step each pass
-        sym_tick(t);   // the game address table, once per game process
+        session_installed = g_ncon;
+        if (state < 3) sym_tick(t);   // the game address table, once per game process
         if (g_pid < 0) continue;
         if (state == 0) {
             int r = install();
-            if (r == 0) { state = 1; cp_hooked();
+            if (r == 0) { state = 1; session_installed = 1; cp_hooked();
                 uint32_t first320=0;
                 int ok320=!dr(EIDX,&first320,4);
                 events320=(struct cursor320){.pos=first320,.valid=ok320};
                 ++generation320;
                 wseen = 0; memset(hits, 0, sizeof hits); seen_load(); onscr_match(); ot_attach(); }
-            else if (r == -2) state = 4;
+            else if (r == -2) {
+                if (session_profile == SG_EXPERIMENTAL && g_build_known)
+                    notify(SUNSHINE_LABEL ": 01.003.001 startup failed");
+                state = 4;
+            }
             continue;
         }
         if (state >= 3) continue;   // 3: fill failed after install. 4: refused before install, leave hooks alone.

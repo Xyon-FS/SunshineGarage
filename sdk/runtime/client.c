@@ -20,6 +20,7 @@
 #include "proto.h"
 #include "audio_proto.h"
 #include "phone.h"
+#include "sg_metadata.h"
 #include "pad_input.h"
 #include "fbcode.h"
 #include "fbnotify.h"
@@ -218,17 +219,31 @@ static char g_gver[24]; static int g_gver_pid; static double g_gver_t;
 static volatile int g_gsup = -1, g_gsup_pid;   // phone_game_supported() for game g_gsup_pid (set by game_tick only)
 const char *phone_game_version(void) { return g_gver; }
 int phone_game_supported(void) { int pid = g_game; return pid && pid == g_gsup_pid ? g_gsup : -1; }
-static void game_tick(double t) {   // the version, once per game process (again every 5 s while unreadable)
+static void game_tick(double t) {   // the version, once per game process (retry while metadata is incomplete)
     int pid = g_game;
-    if (pid == g_gver_pid && (g_gver[0] || !pid || t - g_gver_t < 5)) return;
+    if (pid == g_gver_pid && (g_gver[0] || !pid || t - g_gver_t < 0.5)) return;
     int was = g_gver_pid; g_gver_pid = pid; g_gver_t = t;
     char v[sizeof g_gver] = "";
-    if (pid && fb_game_version(v, sizeof v) && was != pid) L("game %d: version not readable", pid);
-    else if (v[0] && was != pid) L("game %d: version %s", pid, v);
+    char installed[32], mounted[32];
+    enum sg_profile profile = pid ? sg_detect(installed, mounted) : SG_UNKNOWN;
+    int reference_ok = 0;
+    if (profile == SG_EXPERIMENTAL) {
+        char header[80], expected[64];
+        snprintf(expected, sizeof expected, "game %d %s\n", pid, SG_EXPERIMENTAL_VERSION);
+        reference_ok = !fb_syms_read_(pid, header, sizeof header) &&
+                       !strncmp(header, expected, strlen(expected));
+        if (!reference_ok) profile = SG_UNKNOWN;
+    }
+    if (profile == SG_CONFLICT) strcpy(v, "conflict");
+    else if (profile != SG_UNKNOWN) {
+        const char *version = installed[0] ? installed : mounted;
+        strcpy(v, strlen(version) < sizeof v ? version : "invalid");
+    }
+    if (pid && (was != pid || v[0])) L("game %d: version %s", pid, v[0] ? v : "unavailable");
     memcpy(g_gver, v, sizeof v);
 #ifdef APP_GAME
-    g_gsup = !v[0] ? -1 : !strcmp(v, APP_GAME); g_gsup_pid = pid;
-    if (g_gsup == 0 && was != pid) L("game %s isn't %s (App(game=...)): writes refused, the Needs screen shows", v, APP_GAME);
+    g_gsup = !v[0] ? -1 : (sg_enabled(profile, reference_ok) && !strcmp(SG_VERIFIED_VERSION, APP_GAME)); g_gsup_pid = pid;
+    if (g_gsup == 0 && was != pid) L("game %s rejected (reference %s): writes refused, the Needs screen shows", v, APP_GAME);
 #endif
     if (APP_REQ_GAME >= 0) phone_require(APP_REQ_GAME, g_gsup != 0);   // (not known: the app as usual, writes refused)
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.0-rc.2
+
+I tested this release candidate on PS5 with GTA VI `01.002.001`. Support for `01.003.001` is experimental and untested on hardware. Back up your save before trying it. On `01.003.001`, startup requires an exact match for all SDK references from `01.002.001` and the existing phone checks. A mismatch stops the app for that session. Please report issues on [GitHub](https://github.com/Xyon-FS/SunshineGarage/issues) with your game version and the exact message.
+
+- Keep the garage list when the phone reports the same Home transition twice.
+- Recover from closing Sunshine during a garage refresh or the first scan, including repeated cancellations. Restart the scan on reopening only when the interrupted state can be verified.
+- Tolerate brief pauses in game updates and keep the last navigation tap if the same vehicle view resumes promptly.
+- Log Home focus changes and elapsed time for startup and My Stats, including time spent waiting for the game.
+
 ## v1.1.0-rc.1
 
 Release candidate for GTA VI `01.002.001` on PS5.

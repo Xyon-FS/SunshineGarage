@@ -77,25 +77,33 @@ targeted_pass:
                     continue;
                 }
             }
-            if(!profile293(pid) || phone_game_read(page,actual,256)!=PHONE_GAME_OK ||
+            if(!profile293(pid)){
+                reason=9;
+                if(!supported(pid) || phone_job_cancelled())goto cleanup;
+                goto finish;
+            }
+            if(phone_game_read(page,actual,256)!=PHONE_GAME_OK ||
                memcmp(actual,before,256)){reason=9;goto finish;}
+            if(!supported(pid) || phone_job_cancelled()){reason=10;goto cleanup;}
             memset(before+16,0,64);
             memcpy(before+40,target,16);
-            if(!supported(pid) || phone_job_cancelled() ||
-               phone_game_write(page+64,before+16,112)!=PHONE_GAME_OK ||
-               !supported(pid) || phone_game_read(page,actual,256)!=PHONE_GAME_OK ||
+            if(phone_game_write(page+64,before+16,112)!=PHONE_GAME_OK ||
+               !same_game(pid) || phone_game_read(page,actual,256)!=PHONE_GAME_OK ||
                memcmp(actual,before,256)){reason=10;goto finish;}
             uint64_t args[]={inv,page+160,page+64,0},ret[3]={0};
-            if(!supported(pid) || phone_job_cancelled()){reason=11;goto finish;}
+            if(!supported(pid) || phone_job_cancelled()){reason=11;goto cleanup;}
             queries++;
             int status=phone_native(ITEM_QUERY,args,4,ret,MG_WAIT(4));
             if(status){reason=100+status;goto finish;}
-            if(!supported(pid) || phone_job_cancelled() ||
+            // After synchronous completion, verify the guards even if the UI
+            // closed. Never clean up an outstanding or ambiguous query.
+            if(!same_game(pid) ||
                phone_game_read(page,actual,256)!=PHONE_GAME_OK ||
                memcmp(actual,before,64) || memcmp(actual+32,before+32,128)){
                 reason=12;goto finish;
             }
             memcpy(before,actual,256);
+            if(!supported(pid) || phone_job_cancelled()){reason=12;goto cleanup;}
             const uint32_t *p=actual+16;
             if(ret[0]!=1){reason=13;goto cleanup;}
             if(memcmp(p,target,16)){reason=1;goto cleanup;}
@@ -182,9 +190,10 @@ targeted_pass:
     }
 cleanup:
     // Only clear our own verified scratch after a completed synchronous call.
-    if(!supported(pid) || phone_job_cancelled() ||
+    if((!supported(pid) || phone_job_cancelled()) && !reason)reason=15;
+    if(verify(pid) ||
        phone_game_read(page,actual,256)!=PHONE_GAME_OK || memcmp(actual,before,256) ||
-       phone_game_write(page+64,blank+16,112)!=PHONE_GAME_OK ||
+       !same_game(pid) || phone_game_write(page+64,blank+16,112)!=PHONE_GAME_OK ||
        !same_game(pid) || phone_game_read(page,actual,256)!=PHONE_GAME_OK ||
        memcmp(actual,blank,256))reason=15;
 finish:
