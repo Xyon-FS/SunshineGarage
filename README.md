@@ -1,7 +1,7 @@
 <h1 align="center"><img src="docs/sunshine.svg" alt="SunshineGarage" width="100%"></h1>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="docs/buttons/version.svg" alt="v1.1.0-rc.2 changelog"></a>
+  <a href="CHANGELOG.md"><img src="docs/buttons/version.svg" alt="v1.1.0-rc.3 changelog"></a>
   <a href="#getting-started"><img src="docs/buttons/platform.svg" alt="PS5 requirements"></a>
   <a href="LICENSE"><img src="docs/buttons/license.svg" alt="GPL v3"></a>
 </p>
@@ -55,7 +55,9 @@ Use the arrows to switch cars and select **Specs** or **My Stats**. On a keyboar
 
 Check [compatibility](#compatibility) and back up your save before trying the mod.
 
-The download button opens the [latest stable release](https://github.com/Xyon-FS/SunshineGarage/releases/latest). Experimental support for GTA VI `01.003.001` starts with **v1.1.0-rc.2**. Check [Releases](https://github.com/Xyon-FS/SunshineGarage/releases) for availability and read the [release notes](CHANGELOG.md) before testing.
+The **Download** button opens the [latest stable release](https://github.com/Xyon-FS/SunshineGarage/releases/latest). For **v1.1.0-rc.3**, look for the matching pre-release on the [Releases page](https://github.com/Xyon-FS/SunshineGarage/releases).
+
+**What's new in RC3** &mdash; If two vehicles share a garage position, SunshineGarage can now show your vehicle list after a complete scan. You can browse as usual and [choose the vehicle manually in Scooter Bros](#when-scooter-bros-asks-you-to-choose-a-vehicle).
 
 1. Download **SunshineGarage.elf** and **SHA256SUMS.txt** from the same release. Compare the ELF's SHA-256 checksum with the one in the text file.
 2. With GTA VI closed, load **SunshineGarage.elf** on your PS5. Keep the ELF loader running on local port `9021`. SunshineGarage includes its own phone runtime.
@@ -80,7 +82,9 @@ Save both files in the same folder and open a terminal there. On Windows, run `G
 | --- | --- |
 | `01.002.001` | Supported |
 | `01.002.002` | Unsupported |
-| `01.003.001` | Experimental (untested) |
+| `01.003.001` | Experimental, unverified on hardware |
+
+RC3 recognizes only `PPSA38500`. RC3 does not support `PPSA01547` or PS5 firmware `14.23`. On `01.003.001`, SunshineGarage stops at startup if its compatibility checks fail. See [issue #3](https://github.com/Xyon-FS/SunshineGarage/issues/3) for updates.
 
 ### Using other payloads
 
@@ -104,11 +108,11 @@ Other mods that change the in-game phone, Scooter Bros, camera or gallery may in
 - **Take or replace photo** opens the in-game camera. Take one shot and wait for the camera to close. The photo belongs to that individual vehicle. **Restore photo** brings back its catalog image.
 - **Vehicle details** opens **Specs**. Compare speed, acceleration, road handling, off-road handling and strength. Press **L1** or **R1** to see **My Stats**, including your top speed, distance and driving time where available. GTA VI records these by model, so two cars of the same model share a driving history.
 
-### Retrieving two cars of the same model
+### When Scooter Bros asks you to choose a vehicle
 
-If two cars share a name and Sunshine cannot tell them apart, it shows **Choose in Scooter Bros**. Select the car there yourself. Switching characters can reverse the order of the active cars. If you cannot tell them apart, back out before confirming payment.
+**Shared garage position.** If the game lists multiple vehicles at one position, RC3 shows the vehicles in local order. While the order is uncertain, **Retrieve vehicle** asks you to select the vehicle in Scooter Bros, even for cars with different names. If you [report this issue](CONTRIBUTING.md#diagnostic-files), include the `[SG-POS-01]` line from `garagename.log` if available.
 
-When the cars are in **different sections**, SunshineGarage can open the quote automatically if it can verify the selection. Personal photos are linked to each individual vehicle. **My Stats** is shared by model.
+**Same name.** SunshineGarage can usually tell two cars apart when they appear in different sections. If the selection is uncertain, it shows **Choose in Scooter Bros**. Switching characters can reverse the order of the active cars. If you cannot tell them apart, back out before confirming payment.
 
 ## Controls
 
@@ -133,7 +137,7 @@ No. SunshineGarage includes a customized FruitBasket runtime that accepts only t
 <details>
 <summary>What if Sunshine asks me to restart GTA?</summary>
 
-Note the exact message, close GTA VI completely and start it again. If the problem returns, [report a bug](https://github.com/Xyon-FS/SunshineGarage/issues/new?template=bug_report.yml). Include your SunshineGarage version, game build and the order in which you started the payloads. Share only short, redacted log excerpts.
+Note the exact message, close GTA VI completely and start it again. If the problem returns, [report a bug](https://github.com/Xyon-FS/SunshineGarage/issues/new?template=bug_report.yml). Include your SunshineGarage version, game build and the order in which you started the payloads. See [which diagnostic files to use](CONTRIBUTING.md#diagnostic-files).
 
 </details>
 

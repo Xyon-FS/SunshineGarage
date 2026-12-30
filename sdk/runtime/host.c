@@ -484,7 +484,7 @@ static void apps_unplace(void) { g_abump = CARD_OFFSET400 + CARD_ROOM400; for (i
 // is not pinned yet: logged, not checked.
 #include "sg_profile.h"
 static void notify(const char *msg);
-#define SUNSHINE_LABEL "SunshineGarage v1.1.0-rc.2"
+#define SUNSHINE_LABEL "SunshineGarage v1.1.0-rc.3"
 static double profile_wait_start;
 static enum sg_profile session_profile;
 static int reference_checked, session_installed;

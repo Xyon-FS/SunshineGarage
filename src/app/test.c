@@ -1255,6 +1255,13 @@ int main(void) {
     if(trial){
         int code=atoi(trial); assert(code>=51 && code<=58);
         resume_scan(code);press(EV_UPDATE);
+        if(code==58){
+            assert(s->ints[INT_READY] && s->ints[INT_CHOICE]==32);
+            assert(!strcmp(s->texts[TXT_R2],"Choose in Scooter Bros"));
+            assert(!strcmp(s->texts[TXT_COUNTER],"Car 1 of 10"));
+            puts("PASS refresh 58 shared position uses manual selection");
+            return 0;
+        }
         assert(!s->ints[INT_READY] && !s->ints[INT_CHOICE]);
         assert(!strcmp(s->texts[TXT_R0],"Dominator Buggy '67"));
         printf("PASS refresh %d rejected\n",code);

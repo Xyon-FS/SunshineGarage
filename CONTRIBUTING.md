@@ -11,6 +11,15 @@ Search [existing issues](https://github.com/Xyon-FS/SunshineGarage/issues) first
 
 Issues and pull requests may become public. Remove account names, addresses, local paths and vehicle identifiers from screenshots and log excerpts. Never attach saves, full logs, crash dumps, game archives or credentials.
 
+### Diagnostic files
+
+GitHub attachments are public. Review the file before sharing. Drag a plain `.txt` file into the last field of the [bug report](https://github.com/Xyon-FS/SunshineGarage/issues/new?template=bug_report.yml) or paste a short excerpt. You can also add it in a comment.
+
+- For garage, photos, retrieval or stats, use `/data/fruitbasket/apps/garagename/garagename.log`. If multiple vehicles share a garage position, include the line marked `[SG-POS-01]` when available (RC3 onward).
+- For startup, phone or version checks, use `/data/fruitbasket/phoned/phoned.log`.
+
+Copy only the lines around the first error into a new text file before restarting the game. Remove personal data, IDs, addresses and local paths. Include the approximate time, exact on-screen message, game build, Sunshine version and payload launch order. If no file is available, a description and a cropped screenshot are enough.
+
 ## Branches and releases
 
 `main` is the default branch and contains one commit per stable release. Use `dev` for development, pull requests and release candidate testing. If you test a development build, include its commit ID or release candidate tag in your report.

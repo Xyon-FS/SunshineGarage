@@ -38,5 +38,9 @@ body:
   - type: textarea
     id: evidence
     attributes:
-      label: Screenshots or short log excerpts
-      description: Remove account names, IP addresses, local paths and vehicle identifiers before sharing.
+      label: Log excerpt or screenshot (optional)
+      description: |
+        Paste a few lines around the first error or attach them as a .txt file.
+        For garage, photos, retrieval or stats, use /data/fruitbasket/apps/garagename/garagename.log. Include the SG-POS-01 line if present.
+        For startup or phone issues, use /data/fruitbasket/phoned/phoned.log.
+        Attachments are public. Remove account names, addresses, local paths and identifiers. Never upload full logs.

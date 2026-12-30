@@ -434,7 +434,7 @@ static void interrupted(struct request *r){
 static struct {
     int index[64],count,linked,groups;
     uint32_t item[64],children[64],root[64][4];
-    int group[64],position[64],order[64],size,active,native_only;
+    int group[64],position[64],order[64],size,active,native_only,shared_position;
     int impound[64],impounded,unknown_root,impound_manual;
 } summary,pending;
 static void capture_groups(struct request *r){
@@ -547,6 +547,41 @@ static void compare311(const struct request *r){
 
 #include "index286.h"
 #include "impound_order.h"
+// A shared property does not imply a shared vehicle. Only a complete
+// single collection can use local order; never use it for an automatic quote.
+static int shared_positions(const struct request *r){
+    if(pending.native_only || pending.count<2 || r->fast || r->truncated ||
+       pending.groups!=1 || pending.unknown_root || pending.linked!=pending.count ||
+       r->last_reads309!=pending.children[0] || !pending.children[0])return 0;
+    int collision=0;
+    for(int i=0;i<pending.count;i++){
+        if(pending.position[i]<=0 || (unsigned)pending.position[i]>pending.children[0])return 0;
+        for(int j=0;j<i;j++)collision|=pending.position[i]==pending.position[j];
+    }
+    return collision;
+}
+
+// Only aggregate counters. No raw log text, identifiers, paths or model names.
+static void format_positions(const struct request *r,char *line,size_t capacity){
+    int affected=0,pairs=0,same=0,levels[3]={0};
+    for(int i=0;i<pending.count;i++){
+        const struct record *v=&r->next[pending.index[i]];
+        int shared=0;
+        for(int j=0;j<pending.count;j++){
+            if(j==i || pending.position[j]!=pending.position[i])continue;
+            shared=1;
+            if(j>i)continue;
+            const struct record *other=&r->next[pending.index[j]];
+            pairs++;
+            same+=v->item==other->item;
+            for(int g=0;g<3;g++)levels[g]+=v->rank[g]>0 && v->rank[g]==other->rank[g];
+        }
+        affected+=shared;
+    }
+    snprintf(line,capacity,"[SG-POS-01] Shared garage position vehicles=%d active=%d impounded=%d affected=%d pairs=%d same_model_pairs=%d shared_JG=%d shared_JC=%d shared_JP=%d manual_retrieve=1",
+        r->count,pending.active,pending.impounded,affected,pairs,same,levels[0],levels[1],levels[2]);
+}
+
 // Bonus priority is a prediction. Only propose focus, never accept or order.
 static int predict(struct request *r){
     for(int slot=8;slot<=9;slot++){
@@ -557,8 +592,14 @@ static int predict(struct request *r){
                 pending.order[pending.size++]=k;
         }
     }
+    int shared=shared_positions(r);
+    if(shared){
+        pending.shared_position=1;
+        pending.native_only=1;
+        for(int i=0;i<pending.count;i++)pending.order[pending.size++]=pending.index[i];
+    }
     int previous=0;
-    for(int j=0;j<pending.count;j++){
+    for(int j=0;!shared && j<pending.count;j++){
         int best=-1;
         for(int i=0;i<pending.count;i++)
             if(pending.position[i]>previous &&
@@ -693,6 +734,11 @@ full_links:
               r->fast?r->skipped312:0,fallback);
     if(!pending.native_only && !pending.impounded && !r->skipped312)compare311(r);
     r->completed=1;
+    if(pending.shared_position){
+        char line[256];
+        format_positions(r,line,sizeof line);
+        phone_log("%s",line);
+    }
     if(r->compare && !pending.native_only && !pending.impounded){
         r->comparison=compare_links293(r,inv[0]);
         if(!ready(r))return r;
@@ -1949,6 +1995,31 @@ void test_duplicate_vehicles(void){
         if(!strcmp(items[i].name,"Tulip '72"))tulip=items[i].key;
     }
     assert(sultan && tulip && !photo_busy && !photo_pending);
+    for(int same=0;same<2;same++){
+        static struct request fixture;
+        memset(&fixture,0,sizeof fixture);
+        memset(&pending,0,sizeof pending);
+        fixture.count=7;fixture.last_reads309=19;
+        pending.count=pending.linked=5;pending.groups=1;pending.active=2;pending.children[0]=19;
+        for(int i=0;i<5;i++){
+            pending.index[i]=i;pending.position[i]=i+1;
+            fixture.next[i]=(struct record){.id={101+i},.item=i==3&&!same?tulip:sultan,.rank={i+1,i+1,i+1}};
+        }
+        assert(!shared_positions(&fixture));
+        pending.position[3]=3;fixture.next[3].rank[2]=3;
+        fixture.truncated=1;assert(!shared_positions(&fixture));fixture.truncated=0;
+        fixture.last_reads309=18;assert(!shared_positions(&fixture));fixture.last_reads309=19;
+        assert(predict(&fixture) && pending.native_only && pending.size==5);
+        for(int i=0;i<5;i++)assert(pending.order[i]==i);
+        char data[256];
+        format_positions(&fixture,data,sizeof data);
+        assert(!strncmp(data,"[SG-POS-01]",11) && strstr(data,"manual_retrieve=1"));
+        assert(strstr(data,"affected=2 pairs=1") && strstr(data,"shared_JP=1"));
+        assert(strstr(data,same?"same_model_pairs=1":"same_model_pairs=0"));
+        assert(!strstr(data,"Sultan") && !strstr(data,"Tulip"));
+    }
+    memset(&pending,0,sizeof pending);
+    puts("PASS shared garage positions and aggregate diagnostics");
     assert(sunshine_name_key("Sultan")==sunshine_name_key("SULTAN"));
     assert(INT_CHOICE==0);
     // Hovering Retrieve on re-entry has no route, even with the observer alive.
